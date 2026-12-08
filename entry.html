@@ -1,0 +1,433 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="robots" content="noindex">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src https://script.google.com https://script.googleusercontent.com; img-src 'self' data:; base-uri 'none'; form-action 'self'">
+  <style id="anti-clickjack">body{display:none!important;}</style>
+  <title>タスク新規登録フォーム</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+JP:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <script src="js/api.js"></script>
+  <script src="js/entry.js" defer></script>
+  <style>
+    /* ===== デザイントークン（ダッシュボード index.html と共通） ===== */
+    :root {
+      --bg: #FFFFFF;
+      --bg-sub: #F7F8FA;
+      --bg-hover: #EEF0F4;
+      --line: #E4E7EC;
+      --line-soft: #F0F2F5;
+      --line-strong: #D6DAE1;
+      --bg-page: #F3F4F6;      /* ページ背景（白いカードと入力欄を浮かせる） */
+      --field-border: #757D8A; /* 入力欄の枠（白・薄灰背景に対してもコントラスト比3:1以上） */
+      --field-border-hover: #4F5662;
+      --text: #14171C;
+      --text-2: #2F343C;
+      --text-muted: #4F5662;
+      --text-sub: #5D6470;
+      --st-prog: #3B6FE0;
+      --st-late-text: #C2410C;
+      --danger: #B42318;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg-page);
+      color: var(--text);
+      font-family: 'IBM Plex Sans JP', system-ui, -apple-system, 'Hiragino Sans', 'Yu Gothic UI', sans-serif;
+      font-size: 14px;
+      line-height: 1.5;
+    }
+    button, input, select, textarea { font: inherit; color: inherit; }
+    button { cursor: pointer; background: none; border: none; padding: 0; touch-action: manipulation; }
+    a, label, input, select { touch-action: manipulation; }
+    .hidden { display: none !important; }
+    .num { font-variant-numeric: tabular-nums; }
+    .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+    /* ===== 上部バー ===== */
+    .topbar {
+      position: sticky; top: 0; z-index: 20; height: 56px;
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 0 16px; background: var(--bg); border-bottom: 1px solid var(--line);
+    }
+    .topbar-left { min-width: 0; display: flex; align-items: baseline; gap: 10px; }
+    .brand { font-weight: 700; font-size: 15px; flex-shrink: 0; }
+    .topbar-user { min-width: 0; font-size: 13px; color: var(--text-sub); }
+    .topbar-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+    @media (max-width: 639px) {
+      .topbar { padding: 0 12px; gap: 6px; }
+      .topbar-left { gap: 6px; }
+      .topbar-user { max-width: 96px; font-size: 12px; }
+      #logout-btn { min-height: 44px; padding: 0 8px; }
+      #dashboard-link { min-height: 44px; padding: 0 10px; }
+    }
+
+    /* ===== ページ ===== */
+    .page { max-width: 720px; margin: 0 auto; padding: 24px 16px 120px; }
+    .page-title { margin: 0; font-size: 20px; font-weight: 700; }
+    .page-lead { margin: 4px 0 0; font-size: 14px; color: var(--text-sub); }
+
+    .form-section { margin-top: 12px; padding: 20px; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; }
+    .form-section:first-of-type { margin-top: 20px; }
+    @media (max-width: 639px) { .form-section { padding: 16px; } }
+    .section-heading { margin: 0 0 12px; font-size: 15px; font-weight: 700; }
+
+    .field { display: flex; flex-direction: column; gap: 6px; }
+    .field + .field { margin-top: 16px; }
+    .label { font-size: 14px; font-weight: 600; color: var(--text); }
+    .label .req { color: var(--danger); margin-left: 2px; }
+    .label .opt { font-size: 13px; font-weight: 400; color: var(--text-sub); margin-left: 6px; }
+    .hint { font-size: 14px; color: var(--text-sub); }
+    .grid-2 { display: grid; grid-template-columns: 1fr; gap: 16px; }
+    @media (min-width: 640px) { .grid-2 { grid-template-columns: 1fr 1fr; } }
+    .grid-2 .field + .field { margin-top: 0; }
+
+    .input, .select, .textarea {
+      width: 100%; min-height: 44px; padding: 10px 12px;
+      border: 1px solid var(--field-border); border-radius: 6px; background: var(--bg);
+      font-size: 15px;
+    }
+    @media (max-width: 639px) {
+      .input, .select, .textarea { font-size: 16px; } /* iOS 自動ズーム防止 */
+    }
+    .input::placeholder, .textarea::placeholder { color: #6E7582; }
+    .textarea { min-height: 72px; resize: vertical; }
+    .input:focus, .select:focus, .textarea:focus { outline: 2px solid var(--st-prog); outline-offset: -1px; border-color: transparent; }
+    .input[aria-invalid="true"], .textarea[aria-invalid="true"] { border-color: var(--danger); box-shadow: inset 0 0 0 1px var(--danger); }
+    .form-error { margin: 12px 0 8px; font-size: 14px; font-weight: 600; color: var(--danger); }
+    .form-error:empty { margin: 0; }
+
+    /* ===== ボタン ===== */
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      height: 40px; padding: 0 16px; border-radius: 6px;
+      font-size: 14px; font-weight: 600; white-space: nowrap; text-decoration: none; transition: background .15s;
+    }
+    .btn-primary { background: var(--text); color: #FFFFFF; }
+    .btn-outline { background: var(--bg); color: var(--text); border: 1px solid var(--field-border); }
+    .btn-ghost { color: var(--text-muted); }
+    .btn-sm { height: 34px; padding: 0 12px; font-size: 13px; }
+    .btn:disabled { opacity: .5; cursor: default; }
+
+    /* ===== 種別（Must / Want）の選択 ===== */
+    .choice-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    @media (max-width: 420px) { .choice-grid { grid-template-columns: 1fr; } }
+    .choice { position: relative; display: block; cursor: pointer; }
+    .choice input { position: absolute; opacity: 0; pointer-events: none; }
+    .choice-body {
+      display: flex; flex-direction: column; gap: 2px; height: 100%;
+      padding: 12px 14px; border: 1px solid var(--field-border); border-radius: 8px; background: var(--bg);
+      transition: border-color .15s, background .15s;
+    }
+    .choice input:checked + .choice-body { border-color: var(--text); box-shadow: inset 0 0 0 1px var(--text); background: var(--bg-sub); }
+    .choice input:focus-visible + .choice-body { outline: 2px solid var(--st-prog); outline-offset: 2px; }
+    .choice-title { font-weight: 600; }
+    .choice-sub { font-size: 14px; color: var(--text-sub); }
+
+    /* ===== 担当者ピッカー（押すと開く選択リスト） ===== */
+    .picker { position: relative; }
+    .picker-trigger {
+      width: 100%; min-height: 44px; padding: 8px 40px 8px 12px; position: relative;
+      display: flex; align-items: center; text-align: left;
+      border: 1px solid var(--field-border); border-radius: 6px; background: var(--bg); font-size: 15px;
+    }
+    .picker-trigger:focus-visible, .picker-trigger[aria-expanded="true"] { outline: 2px solid var(--st-prog); outline-offset: -1px; border-color: transparent; }
+    .picker-trigger .placeholder { color: var(--text-sub); }
+    .picker-trigger .chev { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); color: var(--text-sub); transition: transform .15s; }
+    .picker-trigger[aria-expanded="true"] .chev { transform: translateY(-50%) rotate(180deg); }
+
+    .picker-panel {
+      position: absolute; top: calc(100% + 6px); left: 0; right: 0; z-index: 30;
+      display: flex; flex-direction: column; max-height: 460px;
+      background: var(--bg); border: 1px solid var(--line); border-radius: 10px;
+      box-shadow: 0 12px 32px rgba(20, 23, 28, .14);
+    }
+    .picker-search { padding: 12px 12px 8px; border-bottom: 1px solid var(--line-soft); }
+    .picker-list { overflow-y: auto; overscroll-behavior: contain; padding: 4px 12px 12px; -webkit-overflow-scrolling: touch; }
+    .picker-heading { font-size: 13px; font-weight: 600; color: var(--text-sub); margin: 12px 0 6px; }
+    .picker-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 2px 8px; }
+    .picker-empty { padding: 16px 0; color: var(--text-sub); font-size: 14px; }
+    .picker-footer {
+      display: flex; align-items: center; gap: 8px; padding: 10px 12px;
+      border-top: 1px solid var(--line-soft); background: var(--bg-sub); border-radius: 0 0 10px 10px;
+    }
+    .picker-footer .count { margin-right: auto; font-size: 14px; color: var(--text-sub); }
+    .picker-backdrop { display: none; }
+
+    .pick-row {
+      display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 6px 8px;
+      border-radius: 6px; cursor: pointer; user-select: none;
+    }
+    .pick-row input { position: absolute; opacity: 0; pointer-events: none; }
+    .pick-box {
+      width: 18px; height: 18px; flex-shrink: 0; border: 1.5px solid var(--field-border); border-radius: 4px;
+      display: inline-flex; align-items: center; justify-content: center; color: transparent; background: var(--bg);
+    }
+    .pick-row input:checked + .pick-box { background: var(--text); border-color: var(--text); color: #FFFFFF; }
+    .pick-row input:focus-visible + .pick-box { outline: 2px solid var(--st-prog); outline-offset: 2px; }
+    .pick-text { display: flex; flex-direction: column; min-width: 0; line-height: 1.35; }
+    .pick-sub { font-size: 13px; color: var(--text-sub); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+    /* スマホでは画面下から出るパネルにする */
+    @media (max-width: 639px) {
+      .picker-backdrop { display: block; position: fixed; inset: 0; z-index: 55; background: rgba(20, 23, 28, .45); }
+      .picker-panel {
+        position: fixed; top: auto; left: 0; right: 0; bottom: 0; z-index: 60;
+        max-height: 85vh; border-radius: 14px 14px 0 0; border: none;
+        padding-bottom: env(safe-area-inset-bottom);
+      }
+      .picker-footer { border-radius: 0; }
+      .picker-footer .btn { height: 44px; }
+      .picker-grid { grid-template-columns: 1fr 1fr; }
+    }
+
+    /* ===== セクション候補（入力欄の下に出る） ===== */
+    .suggest-wrap { position: relative; }
+    .suggest {
+      position: absolute; top: calc(100% + 4px); left: 0; right: 0; z-index: 25;
+      max-height: 300px; overflow-y: auto; overscroll-behavior: contain; padding: 6px;
+      background: var(--bg); border: 1px solid var(--line); border-radius: 8px;
+      box-shadow: 0 12px 32px rgba(20, 23, 28, .14);
+    }
+    .suggest-group { font-size: 13px; color: var(--text-sub); padding: 8px 8px 4px; }
+    .suggest-group.is-selected { color: var(--text); font-weight: 600; }
+    .suggest-item {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%;
+      min-height: 40px; padding: 0 10px; border-radius: 6px; text-align: left;
+    }
+    .suggest-item:focus-visible { background: var(--bg-sub); outline: 2px solid var(--st-prog); outline-offset: -2px; }
+    .suggest-item.is-current { font-weight: 600; }
+
+    @media (hover: hover) {
+      .input:hover, .select:hover, .textarea:hover { border-color: var(--field-border-hover); }
+      .btn-primary:hover { background: #2F343C; }
+      .btn-outline:hover { background: var(--bg-sub); }
+      .btn-ghost:hover { background: var(--bg-hover); color: var(--text); }
+      .choice:hover .choice-body { background: var(--bg-sub); }
+      .picker-trigger:hover { border-color: var(--field-border-hover); }
+      .pick-row:hover { background: var(--bg-sub); }
+      .suggest-item:hover { background: var(--bg-sub); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      * { scroll-behavior: auto !important; transition: none !important; }
+    }
+
+    /* ===== 送信バー（画面下に固定） ===== */
+    .submit-bar {
+      position: fixed; left: 0; right: 0; bottom: 0; z-index: 20;
+      background: var(--bg); border-top: 1px solid var(--line);
+      padding: 12px 16px calc(12px + env(safe-area-inset-bottom));
+    }
+    .submit-inner { max-width: 688px; margin: 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .submit-note { font-size: 14px; color: var(--text-sub); }
+    @media (max-width: 639px) {
+      .submit-note { display: none; }
+      .submit-inner .btn { width: 100%; height: 48px; font-size: 15px; }
+    }
+
+    /* ===== 完了表示 ===== */
+    .success { margin-top: 20px; padding: 24px; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; }
+    .success-label { font-size: 14px; font-weight: 600; color: var(--text-sub); }
+    .success h2 { margin: 4px 0 6px; font-size: 18px; font-weight: 700; }
+    .success p { margin: 0 0 20px; color: var(--text-2); }
+    .success-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+
+    /* ===== モーダル ===== */
+    .modal { position: fixed; inset: 0; z-index: 70; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(20, 23, 28, .45); }
+    .modal-panel { width: 100%; max-width: 440px; background: var(--bg); border-radius: 10px; padding: 20px; box-shadow: 0 12px 40px rgba(20, 23, 28, .18); }
+    .modal-label { font-size: 14px; font-weight: 600; color: var(--st-late-text); }
+    .modal-title { margin: 4px 0 12px; font-size: 18px; font-weight: 700; }
+    .modal-body { font-size: 14px; color: var(--text-2); }
+    .modal-body ul { margin: 8px 0 0; padding: 10px 14px 10px 30px; background: var(--bg-sub); border-radius: 6px; }
+    .modal-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 20px; }
+  </style>
+</head>
+<body>
+
+  <header class="topbar">
+    <div class="topbar-left">
+      <span class="brand">工程管理</span>
+      <span id="auth-user" class="topbar-user truncate hidden"></span>
+    </div>
+    <div class="topbar-actions">
+      <button type="button" id="logout-btn" class="btn btn-ghost btn-sm hidden">ログアウト</button>
+      <a id="dashboard-link" href="index.html" class="btn btn-outline btn-sm">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>
+        ダッシュボード
+      </a>
+    </div>
+  </header>
+
+  <main class="page">
+    <h1 class="page-title">タスクを登録</h1>
+    <p class="page-lead">登録した内容はスプレッドシートとダッシュボードにすぐ反映されます。</p>
+
+    <!-- 完了表示 -->
+    <div id="success-box" class="success hidden" role="status" aria-live="polite">
+      <div class="success-label">登録しました</div>
+      <h2 id="success-title">タスクを登録しました</h2>
+      <p>スプレッドシートとダッシュボードに反映されています。</p>
+      <div class="success-actions">
+        <button type="button" id="reset-next-btn" class="btn btn-primary">続けて登録する</button>
+        <a id="success-dashboard-link" href="index.html" class="btn btn-outline">ダッシュボードを見る</a>
+      </div>
+    </div>
+
+    <!-- 入力フォーム -->
+    <form id="task-entry-form" novalidate>
+
+      <!-- 1. 内容 -->
+      <section class="form-section">
+        <h2 class="section-heading">内容</h2>
+
+        <div class="field">
+          <span class="label" id="type-label">種別<span class="req">*</span></span>
+          <div class="choice-grid" role="radiogroup" aria-labelledby="type-label">
+            <label class="choice">
+              <input type="radio" name="task-type" value="しなければいけないこと" checked>
+              <span class="choice-body">
+                <span class="choice-title">しなければいけないこと</span>
+                <span class="choice-sub">業務上必須（Must）</span>
+              </span>
+            </label>
+            <label class="choice">
+              <input type="radio" name="task-type" value="したいこと">
+              <span class="choice-body">
+                <span class="choice-title">したいこと</span>
+                <span class="choice-sub">改善・提案（Want）</span>
+              </span>
+            </label>
+          </div>
+        </div>
+
+        <div class="field">
+          <label class="label" for="name">タスク内容<span class="req">*</span></label>
+          <input type="text" id="name" required maxlength="100" placeholder="例: 配線チェック" class="input" autocomplete="off">
+        </div>
+
+        <!-- 担当者：押すと選択リストが開く -->
+        <div class="field">
+          <span class="label" id="member-label">担当者<span class="opt">選ばないと「未定」</span></span>
+          <div class="picker" id="member-picker">
+            <button type="button" id="member-trigger" class="picker-trigger"
+                    aria-haspopup="dialog" aria-expanded="false" aria-controls="member-panel" aria-labelledby="member-label selected-members-display">
+              <span id="selected-members-display"><span class="placeholder">未定</span></span>
+              <svg class="chev" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+            </button>
+
+            <div id="picker-backdrop" class="picker-backdrop hidden"></div>
+            <div id="member-panel" class="picker-panel hidden" role="dialog" aria-label="担当者を選ぶ">
+              <div class="picker-search">
+                <input type="search" id="member-search" class="input" placeholder="名前・グループで絞り込み" autocomplete="off">
+              </div>
+              <div class="picker-list">
+                <div id="group-section" class="hidden">
+                  <div class="picker-heading">グループ</div>
+                  <div id="group-checkbox-list" class="picker-grid"></div>
+                </div>
+                <div id="member-section">
+                  <div class="picker-heading">個人</div>
+                  <div id="member-checkbox-list" class="picker-grid"></div>
+                </div>
+                <div id="picker-empty" class="picker-empty hidden">見つかりません</div>
+              </div>
+              <div class="picker-footer">
+                <span id="picker-count" class="count num">未選択</span>
+                <button type="button" id="picker-select-all" class="btn btn-ghost btn-sm">全員</button>
+                <button type="button" id="picker-clear" class="btn btn-ghost btn-sm">外す</button>
+                <button type="button" id="picker-done" class="btn btn-primary btn-sm">決定</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. 分類 -->
+      <section class="form-section">
+        <h2 class="section-heading">分類</h2>
+        <div class="grid-2">
+          <div class="field">
+            <label class="label" for="section">担当セクション・部品<span class="opt">任意</span></label>
+            <div class="suggest-wrap" id="section-wrap">
+              <input type="text" id="section" maxlength="50" placeholder="押すと候補が出ます" class="input" autocomplete="off"
+                     role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="section-suggest">
+              <div id="section-suggest" class="suggest hidden" role="listbox" aria-label="担当セクションの候補"></div>
+            </div>
+          </div>
+          <div class="field">
+            <label class="label" for="category">大項目（フェーズ）<span class="opt">任意</span></label>
+            <input type="text" id="category" maxlength="50" placeholder="例: 設計、製作、テスト" class="input" autocomplete="off">
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. 日程 -->
+      <section class="form-section">
+        <h2 class="section-heading">日程と進捗</h2>
+        <div class="grid-2">
+          <div class="field">
+            <label class="label" for="start-date">開始日<span class="req">*</span></label>
+            <input type="date" id="start-date" required class="input num">
+          </div>
+          <div class="field">
+            <label class="label" for="end-date">終了日（期限）<span class="req">*</span></label>
+            <input type="date" id="end-date" required class="input num">
+          </div>
+          <div class="field">
+            <label class="label" for="hours">想定工数（時間）<span class="opt">任意</span></label>
+            <input type="number" step="0.5" min="0" max="9999" id="hours" placeholder="例: 8" class="input num" inputmode="decimal">
+          </div>
+          <div class="field">
+            <label class="label" for="status">進捗</label>
+            <select id="status" class="select">
+              <option value="未着手" selected>未着手</option>
+              <option value="進行中">進行中</option>
+              <option value="完了">完了</option>
+            </select>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. 備考 -->
+      <section class="form-section">
+        <div class="field">
+          <label class="label" for="note">備考<span class="opt">任意</span></label>
+          <textarea id="note" rows="2" maxlength="500" placeholder="注意事項や資材の搬入先など" class="textarea"></textarea>
+        </div>
+      </section>
+
+      <p id="form-error" class="form-error" role="alert"></p>
+
+      <div class="submit-bar">
+        <div class="submit-inner">
+          <span class="submit-note"><span style="color: var(--danger);">*</span> は必須です</span>
+          <button type="submit" id="submit-btn" class="btn btn-primary" disabled>読み込み中…</button>
+        </div>
+      </div>
+    </form>
+  </main>
+
+  <!-- 予定の重なり（負荷過多）警告 -->
+  <div id="warning-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="warning-title">
+    <div class="modal-panel">
+      <div class="modal-label">確認してください</div>
+      <h2 id="warning-title" class="modal-title">担当者の予定が重なっています</h2>
+      <div class="modal-body">
+        <div id="warning-message"></div>
+        <p style="margin: 12px 0 0; font-size: 14px; color: var(--text-sub);">この期間で本当に進められるか確認してください。スケジュールの遅れにつながる可能性があります。</p>
+      </div>
+      <div class="modal-actions">
+        <button type="button" id="warning-continue-btn" class="btn btn-outline">このまま登録する</button>
+        <button type="button" id="warning-review-btn" class="btn btn-primary">日程を見直す</button>
+      </div>
+    </div>
+  </div>
+
+</body>
+</html>
+

@@ -2,7 +2,7 @@
 // GAS バックエンドとの JSON API 通信および認証トークン管理（ES Module）
 
 // GAS の新しいデプロイの URL（/exec で終わるもの）
-export const API_URL = 'https://script.google.com/macros/s/AKfycbw5ntYPCPaKmKqXtGTqH3Ihwqo-QBs2dfw0EJl3EMwH9H4oWJ2g1d1-Fxtdliw5v8yTvA/exec';
+export const API_URL = 'https://script.google.com/macros/s/AKfycbzKxjJyYSOOXV-HvxS8ImP_yXWgjo-abUv-3D4EY2MPxOa8aMisZJfIIHEnTrFOgHQPwA/exec';
 export const TOKEN_KEY = 'authToken';
 // 共有 PC で前の人の表示設定が残らないよう、ログアウト・ログイン切替時に一緒に消すキー
 const USER_PREF_KEYS = ['dayTasksWho', 'recentMembers', 'dismissWhoTip', 'ganttHideDone'];
@@ -53,36 +53,41 @@ export async function api(action, args) {
   }
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 60000);
-  let res;
-  try {
-    res = await fetch(API_URL, {
-      method: 'POST',
-      credentials: 'omit',
-      redirect: 'follow',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({
-        action: action,
-        args: args || [],
-        token: action === 'login' ? '' : auth.get()
-      }),
-      signal: ctrl.signal
-    });
-  } catch (err) {
-    if (err && /** @type {Error} */ (err).name === 'AbortError') {
-      throw new Error('サーバーから応答がありません（60秒）');
-    }
-    throw new Error('通信できませんでした。電波の状態を確かめて、もう一度お試しください');
-  } finally {
-    clearTimeout(timer);
-  }
-  if (!res.ok) {
-    throw new Error('サーバーがエラーを返しました（HTTP ' + res.status + '）。しばらくしてからお試しください');
-  }
   let body;
   try {
-    body = await res.json();
-  } catch (err) {
-    throw new Error('サーバーからの応答を読み取れませんでした。時間をおいてもう一度お試しください');
+    let res;
+    try {
+      res = await fetch(API_URL, {
+        method: 'POST',
+        credentials: 'omit',
+        redirect: 'follow',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({
+          action: action,
+          args: args || [],
+          token: action === 'login' ? '' : auth.get()
+        }),
+        signal: ctrl.signal
+      });
+    } catch (err) {
+      if (err && /** @type {Error} */ (err).name === 'AbortError') {
+        throw new Error('サーバーから応答がありません（60秒）');
+      }
+      throw new Error('通信できませんでした。電波の状態を確かめて、もう一度お試しください');
+    }
+    if (!res.ok) {
+      throw new Error('サーバーがエラーを返しました（HTTP ' + res.status + '）。しばらくしてからお試しください');
+    }
+    try {
+      body = await res.json();
+    } catch (err) {
+      if (err && /** @type {Error} */ (err).name === 'AbortError') {
+        throw new Error('サーバーから応答がありません（60秒）');
+      }
+      throw new Error('サーバーからの応答を読み取れませんでした。時間をおいてもう一度お試しください');
+    }
+  } finally {
+    clearTimeout(timer);
   }
   if (body && body.code === 'auth') {
     auth.clear();

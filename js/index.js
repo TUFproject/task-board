@@ -537,7 +537,7 @@ function init() {
       </div>`;
 
     if (rows.length === 0) {
-      html += `<div class="g-empty">${esc(opts.emptyText)}</div>`;
+      html += `<div class="g-empty-wrap"><div class="g-empty">${esc(opts.emptyText)}</div></div>`;
     } else {
       rows.forEach((row, rowIndex) => {
         const t = row.t, s = row.s, e = row.e;

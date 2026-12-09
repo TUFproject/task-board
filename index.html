@@ -213,7 +213,7 @@
     }
 
     /* ===== ガント（年間・月別共通） ===== */
-    .scroll-x { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+    .scroll-x { overflow-x: auto; -webkit-overflow-scrolling: touch; container-type: inline-size; }
     .scroll-x::-webkit-scrollbar, .scroll-y::-webkit-scrollbar { height: 8px; width: 8px; }
     .scroll-x::-webkit-scrollbar-thumb, .scroll-y::-webkit-scrollbar-thumb { background: #CDD2DA; border-radius: 4px; }
     .gantt {
@@ -282,7 +282,12 @@
     .g-bar.cut-start { border-top-left-radius: 0; border-bottom-left-radius: 0; }
     .g-bar.cut-end { border-top-right-radius: 0; border-bottom-right-radius: 0; }
     .g-bar:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
-    .g-empty { padding: 48px 0; text-align: center; color: var(--text-sub); }
+    /* タスク 0 件時は縦線・網掛けレイヤー（.g-overlay）を覆い、横スクロール幅ではなく表示幅の中で中央揃えする */
+    .g-empty-wrap { position: relative; z-index: 2; background: var(--bg); }
+    .g-empty {
+      position: sticky; left: 0; width: 100cqi; max-width: 100%; box-sizing: border-box;
+      padding: 36px 16px; text-align: center; color: var(--text-sub);
+    }
     @media (max-width: 767px) {
       .gantt { --name-w: 150px; --member-w: 0px; min-width: calc(var(--name-w) + var(--cols, 12) * var(--col-min-sp, 44px)); }
       .g-row { grid-template-columns: var(--name-w) 1fr; }

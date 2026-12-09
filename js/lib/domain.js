@@ -27,8 +27,11 @@ export function todayStr() {
  * @returns {Date | null}
  */
 export function parseYmd(str) {
-  const m = String(str || '').match(/^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})/);
-  return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : null;
+  const m = String(str || '').trim().match(/^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})(?:$|[\sT])/);
+  if (!m) return null;
+  const y = Number(m[1]), mo = Number(m[2]), day = Number(m[3]);
+  const d = new Date(y, mo - 1, day);
+  return d.getFullYear() === y && d.getMonth() === mo - 1 && d.getDate() === day ? d : null;
 }
 
 /** @returns {Date} */

@@ -73,7 +73,7 @@ function init() {
     const paramGroup = params.get('group') || '';
     const secInput = /** @type {HTMLInputElement} */ (document.getElementById('section'));
     if (paramSection && !secInput.value.trim()) {
-      secInput.value = paramSection;
+      secInput.value = paramSection.slice(0, Number(limits.section) || 50);
     }
     if (paramGroup && getSelectedTokens().length === 0) {
       document.querySelectorAll('.group-cb').forEach(node => {
@@ -418,9 +418,11 @@ function init() {
       note: /** @type {HTMLTextAreaElement} */ (document.getElementById('note')).value.trim()
     };
 
-    // グループを選択している場合、グループメンバーを展開して重複チェック
+    // グループを選択している場合、グループメンバーを展開して重複チェック（完了済みの登録は対象外）
     const resolvedTargetMembers = resolveTokensToMembers(selectedTokens);
-    const warningMembers = checkOverlapsForMembers(pendingTask.startDate, pendingTask.endDate, resolvedTargetMembers);
+    const warningMembers = pendingTask.status === '完了'
+      ? []
+      : checkOverlapsForMembers(pendingTask.startDate, pendingTask.endDate, resolvedTargetMembers);
 
     if (warningMembers.length > 0) {
       document.getElementById('warning-message').innerHTML = html`

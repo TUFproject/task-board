@@ -236,7 +236,15 @@ function init() {
     if (d.limits && typeof d.limits === 'object') LIMITS = Object.assign({}, LIMITS, d.limits);
     appData = d;
     state.loaded = true;
-    state.pending = {};
+    // 保存待ち中のタスクは最新の取得結果で巻き戻さない（一覧から消えたIDだけ掃除する）
+    const nextPending = {};
+    d.tasks.forEach(t => {
+      const p = state.pending[t.id];
+      if (!p) return;
+      nextPending[t.id] = p;
+      if (typeof p === 'object' && p.status) t.status = p.status;
+    });
+    state.pending = nextPending;
     // この端末で一度も選んでいなければ、ログインした人を初期選択にする
     if (!whoChosen && d.me && knownMembers().indexOf(d.me) !== -1) {
       state.who = d.me;
@@ -545,9 +553,9 @@ function init() {
           ? `<button type="button" class="g-name-btn" data-action="task" data-id="${esc(t.id)}" data-fk="gn-${esc(opts.periodKey)}-${esc(t.id)}"><span class="g-name" title="${esc(t.name)}">${esc(t.name)}</span></button>`
           : `<span class="g-name" title="${esc(t.name)}">${esc(t.name)}</span>`;
         const barAttrs = `class="g-bar st-${key}${cutClass}" style="left:${left.toFixed(3)}%;width:${width.toFixed(3)}%" title="${esc(label)}"`;
-        // バーはタスク名のボタンと同じ動きなので、キーボードの移動先からは外す（マウス・タッチ用）
+        // バーはタスク名のボタンと同じ動きなので、スクリーンリーダーとキーボード移動先からは外す（マウス・タッチ用）
         const barHtml = t.id
-          ? `<button type="button" ${barAttrs} data-action="task" data-id="${esc(t.id)}" tabindex="-1" aria-hidden="true"></button>`
+          ? `<span ${barAttrs} data-action="task" data-id="${esc(t.id)}" aria-hidden="true"></span>`
           : `<span ${barAttrs}></span>`;
 
         html += `
@@ -1493,8 +1501,10 @@ function init() {
 
     const btn = $('te-save');
     const id = t.id;
+    state.pending[id] = true;
     setBusy(btn, true, '保存しています…', '保存する');
     server('updateTask', [id, f], res => {
+      delete state.pending[id];
       if (res && res.success) {
         const idx = appData.tasks.findIndex(x => x.id === id);
         if (idx !== -1 && res.task) appData.tasks[idx] = res.task;
@@ -1507,6 +1517,7 @@ function init() {
         formError('te-error', '保存できませんでした: ' + ((res && res.error) || '不明なエラー'));
       }
     }, err => {
+      delete state.pending[id];
       setBusy($('te-save'), false, '', '保存する');
       formError('te-error', '通信エラー: ' + errText(err));
     });
@@ -1537,15 +1548,17 @@ function init() {
 
   function sendDeleteRequest() {
     const t = findTask(state.taskId);
-    if (!t) return;
+    if (!t || state.pending[t.id]) return;
     const reason = $('td-reason').value.trim();
     if (!reason) return formError('td-error', '削除理由を入力してください。', 'td-reason');
     formError('td-error', '');
     hideDiscardBar();
 
     const id = t.id;
+    state.pending[id] = true;
     setBusy($('td-send'), true, '送信しています…', 'リーダーに申請を送る');
     server('requestTaskDelete', [{ id: id, reason: reason }], res => {
+      delete state.pending[id];
       if (res && res.success) {
         const task = findTask(id);
         if (task) {
@@ -1562,6 +1575,7 @@ function init() {
         formError('td-error', '申請できませんでした: ' + ((res && res.error) || '不明なエラー'));
       }
     }, err => {
+      delete state.pending[id];
       setBusy($('td-send'), false, '', 'リーダーに申請を送る');
       formError('td-error', '通信エラー: ' + errText(err));
     });
@@ -1569,10 +1583,12 @@ function init() {
 
   function cancelDeleteRequest() {
     const t = findTask(state.taskId);
-    if (!t || t.status !== ST_DEL) return;
+    if (!t || t.status !== ST_DEL || state.pending[t.id]) return;
     const id = t.id;
+    state.pending[id] = true;
     setBusy($('td-cancel-req'), true, '取り消しています…', '申請を取り消す');
     server('cancelTaskDelete', [id], res => {
+      delete state.pending[id];
       if (res && res.success) {
         const task = findTask(id);
         if (task) {
@@ -1586,6 +1602,7 @@ function init() {
         showToast('取り消せませんでした: ' + ((res && res.error) || '不明なエラー'), { error: true });
       }
     }, err => {
+      delete state.pending[id];
       setBusy($('td-cancel-req'), false, '', '申請を取り消す');
       showToast('通信エラー: ' + errText(err), { error: true });
     });
@@ -1613,14 +1630,14 @@ function init() {
       if (el) el.focus({ preventScroll: true });
     };
 
-    state.pending[taskId] = true;
+    state.pending[taskId] = { status: newStatus };
     task.status = newStatus;
     renderAll();
 
     const revert = message => {
       delete state.pending[taskId];
       const cur = findTask(taskId);
-      if (cur) cur.status = prev;
+      if (cur && cur.status === newStatus) cur.status = prev;
       renderAll();
       restoreFocus();
       showToast(message, { error: true });
@@ -1628,6 +1645,8 @@ function init() {
     server('updateTaskStatus', [taskId, newStatus], res => {
       if (!res || !res.success) { revert('進捗を保存できませんでした: ' + ((res && res.error) || '不明なエラー')); return; }
       delete state.pending[taskId];
+      const cur = findTask(taskId);
+      if (cur) cur.status = newStatus;
       renderAll();
       restoreFocus();
       if (isUndo) {

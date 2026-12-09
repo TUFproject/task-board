@@ -5,7 +5,7 @@
 export const API_URL = 'https://script.google.com/macros/s/AKfycbw5ntYPCPaKmKqXtGTqH3Ihwqo-QBs2dfw0EJl3EMwH9H4oWJ2g1d1-Fxtdliw5v8yTvA/exec';
 export const TOKEN_KEY = 'authToken';
 // 共有 PC で前の人の表示設定が残らないよう、ログアウト・ログイン切替時に一緒に消すキー
-const USER_PREF_KEYS = ['dayTasksWho', 'recentMembers', 'dismissWhoTip'];
+const USER_PREF_KEYS = ['dayTasksWho', 'recentMembers', 'dismissWhoTip', 'ganttHideDone'];
 
 const currentPage = location.pathname.split('/').pop() || 'index.html';
 
@@ -86,9 +86,12 @@ export async function api(action, args) {
   }
   if (body && body.code === 'auth') {
     auth.clear();
-    goLogin();
-    // 遷移が完了するまで呼び出し元のエラー表示がチラつかないよう解決しない Promise を返す
-    return new Promise(() => {});
+    if (currentPage !== 'login.html') {
+      goLogin();
+      // 遷移が完了するまで呼び出し元のエラー表示がチラつかないよう解決しない Promise を返す
+      return new Promise(() => {});
+    }
+    throw new Error((body && body.error) || 'もう一度ログインしてください');
   }
   if (!body || !body.ok) throw new Error((body && body.error) || '通信エラーが起きました');
   return body.data;

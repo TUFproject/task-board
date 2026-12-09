@@ -70,6 +70,10 @@ function init() {
         // 共有 PC で前の人の表示設定が残らないよう、設定だけを先にクリアしてから新トークンを保存する
         auth.clearPrefs();
         auth.set(res.token);
+        if (!auth.get()) {
+          showError('このブラウザではログイン情報を保存できません。プライベートブラウズやサイトデータの制限を解除してからお試しください');
+          return;
+        }
         location.replace(dest);
         return;
       }

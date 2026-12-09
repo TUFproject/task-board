@@ -1,57 +1,58 @@
-(function () {
-  'use strict';
+// @ts-check
+import { auth, logout, api } from './lib/api.js';
+import { html, raw } from './lib/html.js';
+import { todayStr, sortGroupsByGrade, searchKey, tokensOf, isAllMembersSelected } from './lib/domain.js';
 
-  if (!auth.get()) return;
+/** @typedef {import('./lib/types.js').EntryFormData} EntryFormData */
+/** @typedef {import('./lib/types.js').EntryTaskSummary} EntryTaskSummary */
+/** @typedef {import('./lib/types.js').AddTaskResult} AddTaskResult */
+/** @typedef {import('./lib/types.js').Limits} Limits */
 
+if (auth.get()) {
+  init();
+}
+
+function init() {
+  /** @type {EntryTaskSummary[]} */
   let existingTasks = [];
+  /** @type {string[]} */
   let masterMembers = [];
+  /** @type {Record<string, string[]>} */
   let groupMap = {};
+  /** @type {Record<string, string[]>} */
   let groupSections = {};
+  /** @type {Limits} */
+  let limits = { name: 100, category: 50, section: 50, member: 500, note: 500, reason: 300, hoursMax: 9999 };
+  /** @type {Record<string, string> | null} */
   let pendingTask = null;
   let formReady = false;
   let suppressSuggest = false; // 入力欄へフォーカスを戻すときに、候補を開き直さないための印
 
-  // 端末のローカル日付で今日を 'yyyy-MM-dd' にする（toISOString は UTC のため朝9時前に前日になる）
-  function todayStr() {
-    const d = new Date();
-    const p = n => String(n).padStart(2, '0');
-    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
-  }
-
+  /** @param {boolean} on */
   function setBackgroundInert(on) {
     document.querySelectorAll('.topbar, main.page').forEach(el => {
       if (on) el.setAttribute('inert', ''); else el.removeAttribute('inert');
     });
   }
 
-  window.onload = function() {
-    document.getElementById('start-date').value = todayStr();
-    document.getElementById('end-date').value = todayStr();
-
-    // 開始日を終了日より後にしたら、終了日も同じ日に合わせる（入力し直す手間を減らす）
-    document.getElementById('start-date').addEventListener('change', function () {
-      const end = document.getElementById('end-date');
-      if (this.value && (!end.value || end.value < this.value)) end.value = this.value;
-    });
-
-    const submitBtn = document.getElementById('submit-btn');
-    api('getEntryFormData').then(onFormDataLoaded, err => {
-      submitBtn.textContent = '登録する';
-      showFormError('担当者の一覧を読み込めませんでした。ページを開き直してください（' + (err && err.message ? err.message : err) + '）');
-    });
-  };
-
+  /** @param {EntryFormData} data */
   function onFormDataLoaded(data) {
-    data = data || {};
+    data = data || /** @type {EntryFormData} */ ({});
     existingTasks = Array.isArray(data.tasks) ? data.tasks : [];
     masterMembers = Array.isArray(data.masterMembers) ? data.masterMembers : [];
     groupMap = data.groups || {};
     groupSections = data.groupSections || {};
     if (data.limits && typeof data.limits === 'object') {
-      // 文字数の上限はサーバーの設定に合わせる
-      const setMax = (id, n) => { if (Number(n) > 0) document.getElementById(id).maxLength = Number(n); };
-      setMax('name', data.limits.name); setMax('section', data.limits.section);
-      setMax('category', data.limits.category); setMax('note', data.limits.note);
+      limits = Object.assign({}, limits, data.limits);
+      // 文字数・工数の上限はサーバーの設定に合わせる
+      const setMax = (id, n) => {
+        const el = /** @type {HTMLInputElement | HTMLTextAreaElement | null} */ (document.getElementById(id));
+        if (el && Number(n) > 0) el.maxLength = Number(n);
+      };
+      setMax('name', limits.name); setMax('section', limits.section);
+      setMax('category', limits.category); setMax('note', limits.note);
+      const hoursEl = /** @type {HTMLInputElement | null} */ (document.getElementById('hours'));
+      if (hoursEl && Number(limits.hoursMax) > 0) hoursEl.max = String(limits.hoursMax);
     }
 
     const me = String(data.me || '').trim();
@@ -70,40 +71,22 @@
     const params = new URLSearchParams(location.search);
     const paramSection = params.get('section') || '';
     const paramGroup = params.get('group') || '';
-    const secInput = document.getElementById('section');
+    const secInput = /** @type {HTMLInputElement} */ (document.getElementById('section'));
     if (paramSection && !secInput.value.trim()) {
       secInput.value = paramSection;
     }
     if (paramGroup && getSelectedTokens().length === 0) {
-      document.querySelectorAll('.group-cb').forEach(cb => {
+      document.querySelectorAll('.group-cb').forEach(node => {
+        const cb = /** @type {HTMLInputElement} */ (node);
         if (cb.value === paramGroup) cb.checked = true;
       });
     }
     onSelectionChange();
 
     formReady = true;
-    const submitBtn = document.getElementById('submit-btn');
+    const submitBtn = /** @type {HTMLButtonElement} */ (document.getElementById('submit-btn'));
     submitBtn.disabled = false;
     submitBtn.textContent = '登録する';
-  }
-
-  // ダッシュボードと同じく「4年→3年→2年→1年→その他」の順に並べる
-  function gradeOf(groupName) {
-    const normalized = String(groupName).trim().replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0));
-    const m = normalized.match(/^(\d+)\s*年/);
-    return m ? Number(m[1]) : null;
-  }
-
-  function sortGroupsByGrade(groupNames) {
-    return groupNames
-      .map((name, index) => ({ name, index, grade: gradeOf(name) }))
-      .sort((a, b) => {
-        if (a.grade !== null && b.grade !== null) return (b.grade - a.grade) || (a.index - b.index);
-        if (a.grade !== null) return -1;
-        if (b.grade !== null) return 1;
-        return a.index - b.index;
-      })
-      .map(x => x.name);
   }
 
   // ==========================================
@@ -125,14 +108,14 @@
     groupSection.classList.remove('hidden');
     container.innerHTML = groupNames.map(g => {
       const members = groupMap[g] || [];
-      const searchText = [g, ...members].join(' ');
-      return `
-        <label class="pick-row" data-search="${escapeHtml(searchText)}">
-          <input type="checkbox" value="${escapeHtml(g)}" data-type="group" class="group-cb">
-          <span class="pick-box">${CHECK_SVG}</span>
+      const searchText = searchKey([g, ...members].join(' '));
+      return html`
+        <label class="pick-row" data-search="${searchText}">
+          <input type="checkbox" value="${g}" data-type="group" class="group-cb">
+          <span class="pick-box">${raw(CHECK_SVG)}</span>
           <span class="pick-text">
-            <span>${escapeHtml(g)} <span class="num" style="color: var(--text-sub); font-size: 13px;">${members.length}名</span></span>
-            ${members.length ? `<span class="pick-sub">${escapeHtml(members.join('、'))}</span>` : ''}
+            <span>${g} <span class="num" style="color: var(--text-sub); font-size: 13px;">${members.length}名</span></span>
+            ${members.length ? raw(html`<span class="pick-sub">${members.join('、')}</span>`) : ''}
           </span>
         </label>
       `;
@@ -146,11 +129,11 @@
       return;
     }
 
-    container.innerHTML = masterMembers.map(m => `
-      <label class="pick-row" data-search="${escapeHtml(m)}">
-        <input type="checkbox" value="${escapeHtml(m)}" data-type="member" class="member-cb">
-        <span class="pick-box">${CHECK_SVG}</span>
-        <span class="pick-text">${escapeHtml(m)}</span>
+    container.innerHTML = masterMembers.map(m => html`
+      <label class="pick-row" data-search="${searchKey(m)}">
+        <input type="checkbox" value="${m}" data-type="member" class="member-cb">
+        <span class="pick-box">${raw(CHECK_SVG)}</span>
+        <span class="pick-text">${m}</span>
       </label>
     `).join('');
   }
@@ -167,7 +150,7 @@
     document.getElementById('picker-backdrop').classList.remove('hidden');
     document.getElementById('member-trigger').setAttribute('aria-expanded', 'true');
     if (isNarrow()) document.body.style.overflow = 'hidden'; // 背面のスクロールを止める
-    const search = document.getElementById('member-search');
+    const search = /** @type {HTMLInputElement} */ (document.getElementById('member-search'));
     search.value = '';
     filterPicker('');
     // スマホではキーボードが画面を覆うので、自動で検索欄にフォーカスしない
@@ -184,14 +167,16 @@
     if (returnFocus) document.getElementById('member-trigger').focus();
   }
 
+  /** @param {string} query */
   function filterPicker(query) {
-    const q = String(query || '').trim().toLowerCase();
+    const q = searchKey(query);
     let visibleTotal = 0;
     [['group-section', 'group-checkbox-list'], ['member-section', 'member-checkbox-list']].forEach(([sectionId, listId]) => {
       const rows = document.querySelectorAll(`#${listId} .pick-row`);
       let visible = 0;
-      rows.forEach(row => {
-        const hit = !q || row.dataset.search.toLowerCase().includes(q);
+      rows.forEach(node => {
+        const row = /** @type {HTMLElement} */ (node);
+        const hit = !q || (row.dataset.search || '').includes(q);
         row.classList.toggle('hidden', !hit);
         if (hit) visible++;
       });
@@ -208,9 +193,11 @@
     const selected = getSelectedTokens();
     const display = document.getElementById('selected-members-display');
     const count = document.getElementById('picker-count');
-    const allMembersSelected = masterMembers.length > 0 &&
-      document.querySelectorAll('.member-cb:checked').length === masterMembers.length &&
-      document.querySelectorAll('.group-cb:checked').length === 0;
+    const allMembersSelected = isAllMembersSelected(
+      masterMembers.length,
+      document.querySelectorAll('.member-cb:checked').length,
+      document.querySelectorAll('.group-cb:checked').length
+    );
 
     if (selected.length === 0) {
       display.innerHTML = '<span class="placeholder">未定</span>';
@@ -229,15 +216,17 @@
   }
 
   function getSelectedTokens() {
+    /** @type {string[]} */
     const selected = [];
-    document.querySelectorAll('.group-cb:checked').forEach(cb => selected.push(cb.value));
-    document.querySelectorAll('.member-cb:checked').forEach(cb => selected.push(cb.value));
+    document.querySelectorAll('.group-cb:checked').forEach(cb => selected.push(/** @type {HTMLInputElement} */ (cb).value));
+    document.querySelectorAll('.member-cb:checked').forEach(cb => selected.push(/** @type {HTMLInputElement} */ (cb).value));
     return selected;
   }
 
+  /** @param {'all' | 'none'} type */
   function selectQuickMember(type) {
-    document.querySelectorAll('.group-cb').forEach(cb => cb.checked = false);
-    document.querySelectorAll('.member-cb').forEach(cb => cb.checked = (type === 'all'));
+    document.querySelectorAll('.group-cb').forEach(cb => { /** @type {HTMLInputElement} */ (cb).checked = false; });
+    document.querySelectorAll('.member-cb').forEach(cb => { /** @type {HTMLInputElement} */ (cb).checked = (type === 'all'); });
     onSelectionChange();
   }
 
@@ -269,75 +258,81 @@
 
   function renderSectionSuggest() {
     const box = document.getElementById('section-suggest');
-    const input = document.getElementById('section');
+    const input = /** @type {HTMLInputElement} */ (document.getElementById('section'));
     const q = input.value.trim().toLowerCase();
     const current = input.value.trim();
 
-    const checkedGroups = Array.from(document.querySelectorAll('.group-cb:checked')).map(cb => cb.value);
+    const checkedGroups = Array.from(document.querySelectorAll('.group-cb:checked')).map(cb => /** @type {HTMLInputElement} */ (cb).value);
     const allGroups = sortGroupsByGrade(Object.keys(groupSections).filter(g => (groupSections[g] || []).length > 0));
     // 選択中のグループを先頭に
     const ordered = [...allGroups.filter(g => checkedGroups.includes(g)), ...allGroups.filter(g => !checkedGroups.includes(g))];
 
-    let html = '';
+    let out = '';
     ordered.forEach(g => {
       // 入力中の文字がグループ名に含まれる場合は、そのグループのセクションをすべて出す
       const groupHit = q && g.toLowerCase().includes(q);
       const secs = (groupSections[g] || []).filter(s => !q || groupHit || s.toLowerCase().includes(q));
       if (secs.length === 0) return;
       const selected = checkedGroups.includes(g);
-      html += `<div class="suggest-group${selected ? ' is-selected' : ''}">${escapeHtml(g)}${selected ? '（選択中）' : ''}</div>`;
-      html += secs.map(s => `
+      out += html`<div class="suggest-group${selected ? ' is-selected' : ''}">${g}${selected ? '（選択中）' : ''}</div>`;
+      out += secs.map(s => html`
         <button type="button" class="suggest-item${s === current ? ' is-current' : ''}" role="option" aria-selected="${s === current}"
-                data-section="${escapeHtml(s)}">
-          <span>${escapeHtml(s)}</span>
-          ${s === current ? CHECK_SVG : ''}
+                data-section="${s}">
+          <span>${s}</span>
+          ${s === current ? raw(CHECK_SVG) : ''}
         </button>`).join('');
     });
 
-    if (!html) {
+    if (!out) {
       closeSectionSuggest();
       return;
     }
-    box.innerHTML = html;
+    box.innerHTML = out;
     box.classList.remove('hidden');
     input.setAttribute('aria-expanded', 'true');
   }
 
+  /** @param {string} sectionName */
   function pickSection(sectionName) {
-    document.getElementById('section').value = sectionName;
+    /** @type {HTMLInputElement} */ (document.getElementById('section')).value = sectionName;
     closeSuggestAndFocusInput();
   }
 
   // 外側を押したら閉じる
   document.addEventListener('mousedown', e => {
-    if (!document.getElementById('section-wrap').contains(e.target)) closeSectionSuggest();
+    const t = /** @type {Node} */ (e.target);
+    if (!document.getElementById('section-wrap').contains(t)) closeSectionSuggest();
     const picker = document.getElementById('member-picker');
-    if (!isNarrow() && !picker.contains(e.target)) closePicker(false);
+    if (!isNarrow() && !picker.contains(t)) closePicker(false);
   });
 
   // セクション欄：↓で候補へ移動、Escで閉じる
   document.getElementById('section').addEventListener('keydown', e => {
     if (e.key === 'ArrowDown') {
-      const first = document.querySelector('#section-suggest .suggest-item');
+      const first = /** @type {HTMLElement | null} */ (document.querySelector('#section-suggest .suggest-item'));
       if (first) { e.preventDefault(); first.focus(); }
     } else if (e.key === 'Escape' && !e.isComposing) {
       closeSectionSuggest();
     }
   });
   document.getElementById('section-suggest').addEventListener('keydown', e => {
-    const items = Array.from(document.querySelectorAll('#section-suggest .suggest-item'));
-    const i = items.indexOf(document.activeElement);
+    const items = /** @type {HTMLElement[]} */ (Array.from(document.querySelectorAll('#section-suggest .suggest-item')));
+    const i = items.indexOf(/** @type {HTMLElement} */ (document.activeElement));
     if (e.key === 'ArrowDown' && i < items.length - 1) { e.preventDefault(); items[i + 1].focus(); }
     if (e.key === 'ArrowUp') { e.preventDefault(); (i > 0 ? items[i - 1] : document.getElementById('section')).focus(); }
     if (e.key === 'Escape' && !e.isComposing) { closeSuggestAndFocusInput(); }
   });
   document.getElementById('section-wrap').addEventListener('focusout', e => {
-    if (!document.getElementById('section-wrap').contains(e.relatedTarget)) closeSectionSuggest();
+    if (!document.getElementById('section-wrap').contains(/** @type {Node | null} */ (e.relatedTarget))) closeSectionSuggest();
   });
 
   // ==========================================
   // 送信
   // ==========================================
+  /**
+   * @param {string} message
+   * @param {HTMLElement | null} [field]
+   */
   function showFormError(message, field) {
     const el = document.getElementById('form-error');
     el.textContent = message;
@@ -365,10 +360,10 @@
     closeSectionSuggest();
 
     if (sending || !formReady) return;
-    const nameInput = document.getElementById('name');
-    const startInput = document.getElementById('start-date');
-    const endInput = document.getElementById('end-date');
-    const hoursInput = document.getElementById('hours');
+    const nameInput = /** @type {HTMLInputElement} */ (document.getElementById('name'));
+    const startInput = /** @type {HTMLInputElement} */ (document.getElementById('start-date'));
+    const endInput = /** @type {HTMLInputElement} */ (document.getElementById('end-date'));
+    const hoursInput = /** @type {HTMLInputElement} */ (document.getElementById('hours'));
     const startDate = startInput.value;
     const endDate = endInput.value;
 
@@ -389,18 +384,20 @@
       return;
     }
     const hoursValue = hoursInput.value.trim();
-    if (hoursValue !== '' && (!isFinite(Number(hoursValue)) || Number(hoursValue) < 0 || Number(hoursValue) > 9999)) {
-      showFormError('想定工数は 0〜9999 の数字で入力してください。', hoursInput);
+    if (hoursValue !== '' && (!isFinite(Number(hoursValue)) || Number(hoursValue) < 0 || Number(hoursValue) > limits.hoursMax)) {
+      showFormError(`想定工数は 0〜${limits.hoursMax} の数字で入力してください。`, hoursInput);
       return;
     }
 
-    const selectedType = document.querySelector('input[name="task-type"]:checked').value;
+    const selectedType = /** @type {HTMLInputElement} */ (document.querySelector('input[name="task-type"]:checked')).value;
     const selectedTokens = getSelectedTokens();
 
     // 個人を全員選び、グループを選んでいないときだけ「全員」として登録する
-    const allMembersSelected = masterMembers.length > 0 &&
-      document.querySelectorAll('.member-cb:checked').length === masterMembers.length &&
-      document.querySelectorAll('.group-cb:checked').length === 0;
+    const allMembersSelected = isAllMembersSelected(
+      masterMembers.length,
+      document.querySelectorAll('.member-cb:checked').length,
+      document.querySelectorAll('.group-cb:checked').length
+    );
     let memberString = '未定';
     if (allMembersSelected) {
       memberString = '全員';
@@ -411,14 +408,14 @@
     pendingTask = {
       name: nameInput.value.trim(),
       type: selectedType,
-      category: document.getElementById('category').value.trim(),
-      section: document.getElementById('section').value.trim(),
+      category: /** @type {HTMLInputElement} */ (document.getElementById('category')).value.trim(),
+      section: /** @type {HTMLInputElement} */ (document.getElementById('section')).value.trim(),
       member: memberString,
       startDate: startDate,
       endDate: endDate,
       hours: hoursValue,
-      status: document.getElementById('status').value,
-      note: document.getElementById('note').value.trim()
+      status: /** @type {HTMLSelectElement} */ (document.getElementById('status')).value,
+      note: /** @type {HTMLTextAreaElement} */ (document.getElementById('note')).value.trim()
     };
 
     // グループを選択している場合、グループメンバーを展開して重複チェック
@@ -426,9 +423,9 @@
     const warningMembers = checkOverlapsForMembers(pendingTask.startDate, pendingTask.endDate, resolvedTargetMembers);
 
     if (warningMembers.length > 0) {
-      document.getElementById('warning-message').innerHTML = `
-        <p style="margin: 0;"><b class="num">${escapeHtml(pendingTask.startDate)} 〜 ${escapeHtml(pendingTask.endDate)}</b> の期間に、次の担当者はすでに5件以上のタスクを持っています。</p>
-        <ul class="num">${warningMembers.map(w => `<li>${escapeHtml(w.member)}（${w.count}件）</li>`).join('')}</ul>
+      document.getElementById('warning-message').innerHTML = html`
+        <p style="margin: 0;"><b class="num">${pendingTask.startDate} 〜 ${pendingTask.endDate}</b> の期間に、次の担当者はすでに5件以上のタスクを持っています。</p>
+        <ul class="num">${warningMembers.map(w => raw(html`<li>${w.member}（${w.count}件）</li>`))}</ul>
       `;
       openWarningModal();
     } else {
@@ -456,7 +453,7 @@
       const overlapCount = existingTasks.filter(t => {
         if (t.status === '完了' || t.status === '削除依頼中') return false;
 
-        const tMembers = t.resolvedMembers || resolveTokensToMembers(String(t.member).split(/[,、]+/).map(s => s.trim()));
+        const tMembers = t.resolvedMembers || resolveTokensToMembers(tokensOf(t.member));
         if (!tMembers.includes(m) && t.member !== '全員') return false;
 
         // 'yyyy-MM-dd' 形式は文字列比較で日付の前後関係をそのまま判定できる
@@ -492,8 +489,8 @@
   // 警告モーダルの Tab 移動をモーダル内に閉じ込める
   document.getElementById('warning-modal').addEventListener('keydown', e => {
     if (e.key !== 'Tab') return;
-    const items = Array.from(document.querySelectorAll('#warning-modal button'));
-    const i = items.indexOf(document.activeElement);
+    const items = /** @type {HTMLButtonElement[]} */ (Array.from(document.querySelectorAll('#warning-modal button')));
+    const i = items.indexOf(/** @type {HTMLButtonElement} */ (document.activeElement));
     if (e.shiftKey && i <= 0) { e.preventDefault(); items[items.length - 1].focus(); }
     else if (!e.shiftKey && i === items.length - 1) { e.preventDefault(); items[0].focus(); }
   });
@@ -501,7 +498,8 @@
   // 入力欄で Enter を押しても登録しない（登録は「登録する」ボタンだけ）。
   // 日本語の変換確定の Enter と、備考欄の改行には影響させない。
   document.getElementById('task-entry-form').addEventListener('keydown', e => {
-    if (e.key === 'Enter' && !e.isComposing && e.target.tagName === 'INPUT') e.preventDefault();
+    const t = /** @type {HTMLElement | null} */ (e.target);
+    if (e.key === 'Enter' && !e.isComposing && t && t.tagName === 'INPUT') e.preventDefault();
   });
 
   let sending = false; // 二重送信の防止
@@ -510,7 +508,7 @@
     closeWarningModal(false, false);
     if (sending || !pendingTask) return;
 
-    const btn = document.getElementById('submit-btn');
+    const btn = /** @type {HTMLButtonElement} */ (document.getElementById('submit-btn'));
     const task = pendingTask;
     const done = () => {
       sending = false;
@@ -521,11 +519,11 @@
     btn.disabled = true;
     btn.textContent = '登録しています…';
 
-    api('addTask', [task]).then(res => {
+    api('addTask', [task]).then(/** @param {AddTaskResult} res */ res => {
       done();
       if (res && res.success) {
         // 続けて登録するときの重なりチェックに使うため、登録した内容を手元の一覧に加える
-        existingTasks.push(res.task || task);
+        existingTasks.push(res.task || /** @type {any} */ (task));
         pendingTask = null;
         document.getElementById('success-title').textContent = `「${task.name}」を登録しました`;
         document.getElementById('task-entry-form').classList.add('hidden');
@@ -544,11 +542,11 @@
   }
 
   function resetFormForNext() {
-    document.getElementById('task-entry-form').reset();
+    /** @type {HTMLFormElement} */ (document.getElementById('task-entry-form')).reset();
     clearMemberSelection();
     hideFormError();
-    document.getElementById('start-date').value = todayStr();
-    document.getElementById('end-date').value = todayStr();
+    /** @type {HTMLInputElement} */ (document.getElementById('start-date')).value = todayStr();
+    /** @type {HTMLInputElement} */ (document.getElementById('end-date')).value = todayStr();
     document.getElementById('success-box').classList.add('hidden');
     document.getElementById('task-entry-form').classList.remove('hidden');
     document.getElementById('name').focus();
@@ -562,12 +560,13 @@
   document.getElementById('task-entry-form').addEventListener('submit', handleFormSubmit);
   document.getElementById('member-trigger').addEventListener('click', togglePicker);
   document.getElementById('picker-backdrop').addEventListener('click', () => closePicker());
-  document.getElementById('member-search').addEventListener('input', e => filterPicker(e.target.value));
+  document.getElementById('member-search').addEventListener('input', e => filterPicker(/** @type {HTMLInputElement} */ (e.target).value));
   document.getElementById('picker-select-all').addEventListener('click', () => selectQuickMember('all'));
   document.getElementById('picker-clear').addEventListener('click', clearMemberSelection);
   document.getElementById('picker-done').addEventListener('click', () => closePicker());
   document.getElementById('member-panel').addEventListener('change', e => {
-    if (e.target && (e.target.classList.contains('group-cb') || e.target.classList.contains('member-cb'))) {
+    const t = /** @type {HTMLElement | null} */ (e.target);
+    if (t && (t.classList.contains('group-cb') || t.classList.contains('member-cb'))) {
       onSelectionChange();
     }
   });
@@ -576,11 +575,13 @@
   sectionInputEl.addEventListener('input', openSectionSuggest);
   const sectionSuggestEl = document.getElementById('section-suggest');
   sectionSuggestEl.addEventListener('mousedown', e => {
-    if (e.target && e.target.closest('.suggest-item')) e.preventDefault();
+    const t = /** @type {HTMLElement | null} */ (e.target);
+    if (t && t.closest('.suggest-item')) e.preventDefault();
   });
   sectionSuggestEl.addEventListener('click', e => {
-    const item = e.target && e.target.closest('.suggest-item');
-    if (item) pickSection(item.dataset.section);
+    const t = /** @type {HTMLElement | null} */ (e.target);
+    const item = /** @type {HTMLElement | null} */ (t && t.closest('.suggest-item'));
+    if (item) pickSection(item.dataset.section || '');
   });
   document.getElementById('warning-continue-btn').addEventListener('click', executeAddTask);
   document.getElementById('warning-review-btn').addEventListener('click', () => closeWarningModal());
@@ -595,8 +596,22 @@
     }
   });
 
-  function escapeHtml(str) {
-    if (str == null) return '';
-    return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-  }
-})();
+  // ==========================================
+  // 初期表示・マスタ取得
+  // ==========================================
+  const startDateEl = /** @type {HTMLInputElement} */ (document.getElementById('start-date'));
+  const endDateEl = /** @type {HTMLInputElement} */ (document.getElementById('end-date'));
+  startDateEl.value = todayStr();
+  endDateEl.value = todayStr();
+
+  // 開始日を終了日より後にしたら、終了日も同じ日に合わせる（入力し直す手間を減らす）
+  startDateEl.addEventListener('change', function () {
+    if (this.value && (!endDateEl.value || endDateEl.value < this.value)) endDateEl.value = this.value;
+  });
+
+  const initSubmitBtn = /** @type {HTMLButtonElement} */ (document.getElementById('submit-btn'));
+  api('getEntryFormData').then(onFormDataLoaded, err => {
+    initSubmitBtn.textContent = '登録する';
+    showFormError('担当者の一覧を読み込めませんでした。ページを開き直してください（' + (err && err.message ? err.message : err) + '）');
+  });
+}

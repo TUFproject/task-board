@@ -12,61 +12,14 @@
        外部から読むのは書体のスタイルシートだけで、読み込めなくても端末の書体で表示される。 -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+JP:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <script src="js/api.js"></script>
-  <script src="js/index.js" defer></script>
+  <link rel="stylesheet" href="css/base.css">
+  <script src="js/guard.js"></script>
+  <script type="module" src="js/index.js"></script>
   <style>
-    /* ===== デザイントークン（色の役割は1色1役・WCAG 2.2 AA 実測済み） ===== */
-    :root {
-      --bg: #FFFFFF;
-      --bg-sub: #F7F8FA;
-      --bg-hover: #EEF0F4;
-      --line: #E4E7EC;
-      --line-soft: #F0F2F5;
-      --line-strong: #D6DAE1;
-      --bg-band: #F2F4F7; /* 1つおきの行の背景（担当者別のグループ一覧・ガントのタスク名の列） */
-      --band-tl: rgba(20, 23, 28, .045); /* ガントの時間軸側の縞。半透明にして縦線・土日・今日の線を透かす */
-      --wk-shade: rgba(100, 116, 139, .08); /* 月別の土日の列（進行中の青と色覚上混同しない無彩色スレート系） */
-      --wk-text: #475569; /* 月別の見出しの「土」「日」 */
-      --field-border: #757D8A; /* 入力欄・プルダウン・ボタンの枠（白・縞・土日網掛け上でもコントラスト比3:1以上） */
-      --grid: #EEF0F3;
-      --text: #14171C;
-      --text-2: #2F343C;
-      --text-muted: #4F5662;
-      --text-sub: #5D6470;
-      /* 現在地（今日）: 遅延オレンジと分離したティール系 */
-      --today: #0F766E;
-      /* ステータス */
-      --st-todo: #757D8A;
-      --st-prog: #3B6FE0;
-      --st-done: #64748B; /* 白・縞・土日網掛けのすべてで3:1以上 */
-      --st-late: #D9480F;
-      --st-late-text: #C2410C;
-      --danger: #B42318;
-    }
-
-    /* ===== 土台（ブラウザごとの差をならす） ===== */
-    *, *::before, *::after { box-sizing: border-box; }
-    html { -webkit-text-size-adjust: 100%; }
-    body {
-      margin: 0;
-      background: var(--bg);
-      color: var(--text);
-      font-family: 'IBM Plex Sans JP', system-ui, -apple-system, 'Hiragino Sans', 'Yu Gothic UI', sans-serif;
-      font-size: 14px;
-      line-height: 1.5;
-    }
+    /* ===== ダッシュボード固有の土台（共通トークン・リセットは css/base.css） ===== */
     body.modal-open { overflow: hidden; }
     h1, h2, h3, p, dl, dd { margin: 0; }
-    button, input, select, textarea { font: inherit; color: inherit; }
-    button { cursor: pointer; background: none; border: none; padding: 0; touch-action: manipulation; }
-    a, label, input, select { touch-action: manipulation; }
     a { color: inherit; }
-    svg { flex-shrink: 0; }
-    :focus-visible { outline: 2px solid var(--st-prog); outline-offset: 2px; }
-    .num { font-variant-numeric: tabular-nums; }
-    .hidden { display: none !important; }
-    .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
-    .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .pc-only { display: none; }
     @media (min-width: 640px) { .pc-only { display: inline; } }
     .skip-link { position: absolute; left: 8px; top: -48px; z-index: 100; padding: 8px 12px; background: var(--text); color: #FFFFFF; border-radius: 6px; text-decoration: none; }
@@ -128,15 +81,7 @@
     }
     .bnav-item.is-active { color: var(--text); font-weight: 600; }
 
-    /* ===== ボタン・入力 ===== */
-    .btn {
-      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-      height: 36px; padding: 0 14px; border-radius: 6px;
-      font-size: 14px; font-weight: 600; white-space: nowrap; text-decoration: none; transition: background .15s;
-    }
-    .btn-primary { background: var(--text); color: #FFFFFF; }
-    .btn-outline { background: var(--bg); color: var(--text); border: 1px solid var(--field-border); }
-    .btn-ghost { color: var(--text-muted); font-weight: 500; }
+    /* ===== ボタン・入力（基本の .btn は css/base.css） ===== */
     .btn-danger { background: var(--danger); color: #FFFFFF; }
     .btn-danger-text { color: var(--danger); }
     .btn-icon { width: 44px; height: 44px; padding: 0; }
@@ -150,10 +95,8 @@
       border: 1px solid var(--field-border); border-radius: 6px;
       color: var(--text); background: var(--bg);
     }
-    .input::placeholder, .textarea::placeholder { color: #6E7582; }
     .textarea { min-height: 72px; resize: vertical; }
     .input:focus, .textarea:focus, .select:focus { outline: 2px solid var(--st-prog); outline-offset: -1px; }
-    .input[aria-invalid="true"], .textarea[aria-invalid="true"] { border-color: var(--danger); box-shadow: inset 0 0 0 1px var(--danger); }
     .select {
       height: 34px; padding: 0 8px; border: 1px solid var(--field-border); border-radius: 6px;
       font-size: 14px; color: var(--text); background: var(--bg); cursor: pointer;
@@ -583,17 +526,13 @@
     .td-pending { margin-top: 16px; padding: 10px 12px; border: 1px solid var(--danger); border-radius: 6px; font-size: 14px; color: var(--danger); }
     @media (max-width: 767px) { .td-status .select { height: 44px; font-size: 16px; } }
 
-    /* フォーム（編集・削除申請） */
-    .field { display: flex; flex-direction: column; gap: 6px; }
+    /* フォーム（編集・削除申請。基本の .field / .label / .form-error は css/base.css） */
     .field + .field, .field + .grid-2, .grid-2 + .field, .grid-2 + .grid-2 { margin-top: 16px; }
     .grid-2 { display: grid; grid-template-columns: 1fr; gap: 16px; }
     @media (min-width: 480px) { .grid-2 { grid-template-columns: 1fr 1fr; } }
     .grid-2 > .field + .field { margin-top: 0; }
-    .label { font-size: 14px; font-weight: 600; }
-    .label .req { color: var(--danger); margin-left: 2px; }
-    .label .opt { font-size: 13px; font-weight: 400; color: var(--text-sub); margin-left: 6px; }
     .field-hint { font-size: 14px; color: var(--text-sub); }
-    .form-error { margin-top: 14px; font-size: 14px; font-weight: 600; color: var(--danger); }
+    .form-error { margin-top: 14px; }
     .form-error:empty { margin-top: 0; }
     .target-box { padding: 10px 12px; background: var(--bg-sub); border-radius: 6px; margin-bottom: 16px; }
     .target-box .k { font-size: 13px; color: var(--text-sub); }

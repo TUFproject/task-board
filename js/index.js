@@ -1,15 +1,26 @@
-(function () {
-  'use strict';
+// @ts-check
+import { auth, logout, api } from './lib/api.js';
+import { esc, html, raw } from './lib/html.js';
+import {
+  pad2, parseYmd, todayStart, addDays, dayDiff, sameDay,
+  sortGroupsByGrade, searchKey, tokensOf, isAllMembersSelected
+} from './lib/domain.js';
 
-  if (!auth.get()) return;
+/** @typedef {import('./lib/types.js').ProjectData} ProjectData */
+/** @typedef {import('./lib/types.js').Task} Task */
+/** @typedef {import('./lib/types.js').Limits} Limits */
 
-  // 注意: この画面では、シートやURLから来た値をHTMLに入れるときは必ず esc() を通す。
+if (auth.get()) {
+  init();
+}
+
+function init() {
+  // 注意: この画面では、シートやURLから来た値をHTMLに入れるときは必ず html`...` または esc() を通す。
   //       また onclick="..." の中に値を埋め込まない（data-* 属性に入れて、下の「操作の受け付け」でまとめて処理する）。
 
   // ==========================================
   // 定数・状態
   // ==========================================
-  const DAY_MS = 86400000;
   const WEEKDAYS = ['日', '月', '火', '水', '木', '金', '土'];
   const STATUS_LABEL = { todo: '未着手', prog: '進行中', done: '完了', late: '遅延', del: '削除依頼中' };
   const STATUSES = ['未着手', '進行中', '完了'];
@@ -19,18 +30,23 @@
   const TYPE_WANT = 'したいこと';
   const TABS = ['home', 'annual', 'monthly', 'sections', 'members'];
   const SOON_DAYS = 7; // 「今日の作業」で「もうすぐ」として扱う日数
-  let LIMITS = { name: 100, category: 50, section: 50, note: 500, reason: 300, hoursMax: 9999 };
+  /** @type {Limits} */
+  let LIMITS = { name: 100, category: 50, section: 50, member: 500, note: 500, reason: 300, hoursMax: 9999 };
 
+  /** @returns {ProjectData} */
   function emptyData() {
     return { tasks: [], skippedRows: 0, members: [], masterMembers: [], groups: {}, groupSections: {}, leaders: [], leaderNotice: '', me: '' };
   }
 
   // この端末のブラウザにだけ保存する設定（使えない環境では既定値で動く）
   const store = {
+    /** @param {string} key @param {any} fallback */
     get(key, fallback) { try { const v = localStorage.getItem(key); return v === null ? fallback : v; } catch (e) { return fallback; } },
+    /** @param {string} key @param {string} value */
     set(key, value) { try { localStorage.setItem(key, value); } catch (e) { /* 保存できなくても動作は続ける */ } }
   };
 
+  /** @type {ProjectData} */
   let appData = emptyData();
   let whoChosen = store.get('dayTasksWho', null) !== null;
   const now0 = new Date();
@@ -54,39 +70,25 @@
   };
 
   // ==========================================
-  // 小さな道具
+  // 小さな道具（共通ロジックは js/lib/ から import）
   // ==========================================
+  /** @param {string} id @returns {any} */
   const $ = id => document.getElementById(id);
 
-  // HTMLに入れる前のエスケープ（属性値にも使えるよう、引用符も変換する）
-  function esc(v) {
-    return String(v == null ? '' : v)
-      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-  }
-
-  // 'yyyy-MM-dd' / 'yyyy/MM/dd' をローカル日付として解釈（タイムゾーンずれ防止）
-  function parseYmd(str) {
-    const m = String(str || '').match(/^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})/);
-    return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : null;
-  }
-  function todayStart() { const n = new Date(); return new Date(n.getFullYear(), n.getMonth(), n.getDate()); }
-  function addDays(d, n) { return new Date(d.getFullYear(), d.getMonth(), d.getDate() + n); }
-  function dayDiff(a, b) { return Math.round((a - b) / DAY_MS); }
-  function sameDay(a, b) { return !!a && !!b && a.getTime() === b.getTime(); }
-  function pad2(n) { return n < 10 ? '0' + n : String(n); }
-
+  /** @param {Task} t */
   function isMust(t) {
     const s = String(t.type || '').toLowerCase();
     return !(s.indexOf('want') !== -1 || s.indexOf('したい') !== -1);
   }
   // 終了日を過ぎても完了していないタスクを「遅延」として表示する（データは変更しない）
+  /** @param {Task} t */
   function isLate(t) {
     if (t.status === ST_DONE || t.status === ST_DEL) return false;
     const e = parseYmd(t.endDate);
     return !!e && e < todayStart();
   }
   // 表示用ステータスキー（todo / prog / done / late / del）
+  /** @param {Task} t @returns {'todo'|'prog'|'done'|'late'|'del'} */
   function statusKey(t) {
     if (t.status === ST_DEL) return 'del';
     if (t.status === ST_DONE) return 'done';
@@ -102,12 +104,13 @@
     return md(s) + '–' + md(e);
   }
 
+  /** @param {string} id @returns {Task | null} */
   function findTask(id) { return id ? (appData.tasks.find(t => t.id === id) || null) : null; }
-  function tokensOf(str) { return String(str || '').split(/[,、]+/).map(t => t.trim()).filter(t => t); }
   function knownMembers() { return Array.from(new Set((appData.masterMembers || []).concat(appData.members || []))); }
   function allGroupNames() { return Array.from(new Set(Object.keys(appData.groups).concat(Object.keys(appData.groupSections)))); }
 
   // グループ名を考慮して、その人のタスクか判定する
+  /** @param {Task} task @param {string} memberName */
   function isAssigned(task, memberName) {
     if (task.member === '全員') return true;
     if (task.resolvedMembers && task.resolvedMembers.indexOf(memberName) !== -1) return true;
@@ -124,6 +127,7 @@
   }
 
   // タスクが指定のセクション・部品に結びついているか判定する
+  /** @param {Task} task @param {string} sectionName */
   function isLinkedToSection(task, sectionName) {
     const target = String(sectionName || '').trim();
     if (!target) return false;
@@ -135,51 +139,28 @@
     return !task.section && !!task.category && String(task.category).trim() === target;
   }
 
-  // 「4年」「3年」…のように学年で始まるグループを学年の大きい順で先頭に並べる。
-  // それ以外のグループは、グループマスタの順番のまま後ろに続ける。
-  function gradeOf(groupName) {
-    const normalized = String(groupName).trim().replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0));
-    const m = normalized.match(/^(\d+)\s*年/);
-    return m ? Number(m[1]) : null;
-  }
-  function sortGroupsByGrade(names) {
-    return names
-      .map((name, index) => ({ name, index, grade: gradeOf(name) }))
-      .sort((a, b) => {
-        if (a.grade !== null && b.grade !== null) return (b.grade - a.grade) || (a.index - b.index);
-        if (a.grade !== null) return -1;
-        if (b.grade !== null) return 1;
-        return a.index - b.index;
-      })
-      .map(x => x.name);
-  }
-
+  /** @param {Task[]} tasks */
   function summarize(tasks) {
-    const sum = { total: tasks.length, done: 0, prog: 0, todo: 0, late: 0, del: 0, hours: 0 };
+    const sum = { total: tasks.length, done: 0, prog: 0, todo: 0, late: 0, del: 0, hours: 0, rate: 0 };
     tasks.forEach(t => { sum[statusKey(t)]++; sum.hours += (Number(t.hours) || 0); });
     sum.hours = Math.round(sum.hours * 100) / 100;
     sum.rate = sum.total > 0 ? Math.round((sum.done / sum.total) * 100) : 0;
     return sum;
   }
   // 内訳バー（完了・進行中・遅延・削除依頼中。残りは未着手）
+  /** @param {any} sum @param {string} [extraClass] */
   function stackedBar(sum, extraClass) {
     const pct = n => (sum.total > 0 ? ((n / sum.total) * 100).toFixed(2) : 0);
     const text = `完了 ${sum.done}・進行中 ${sum.prog}・遅延 ${sum.late}・未着手 ${sum.todo}${sum.del ? `・削除依頼中 ${sum.del}` : ''}`;
-    return `<span class="m-bar ${extraClass || ''}" role="img" title="${text}" aria-label="${text}">
+    return html`<span class="m-bar ${extraClass || ''}" role="img" title="${text}" aria-label="${text}">
       <span class="st-done" style="width:${pct(sum.done)}%"></span>
       <span class="st-prog" style="width:${pct(sum.prog)}%"></span>
       <span class="st-late" style="width:${pct(sum.late)}%"></span>
-      ${sum.del ? `<span class="st-del" style="width:${pct(sum.del)}%"></span>` : ''}
+      ${sum.del ? raw(html`<span class="st-del" style="width:${pct(sum.del)}%"></span>`) : ''}
     </span>`;
   }
 
-  // 全角/半角・大文字/小文字・カタカナ/ひらがな・空白の違いを無視して比較する
-  function searchKey(str) {
-    return String(str || '').normalize('NFKC').toLowerCase()
-      .replace(/[ァ-ヶ]/g, c => String.fromCharCode(c.charCodeAt(0) - 0x60))
-      .replace(/\s+/g, '');
-  }
-
+  /** @param {string} [groupName] @param {string} [sectionName] */
   function entryUrl(groupName, sectionName) {
     const params = new URLSearchParams();
     if (groupName) params.set('group', groupName);
@@ -204,6 +185,7 @@
   }
 
   // 読み込みに失敗したとき、ポップアップではなく画面に理由を出す
+  /** @param {string} message @param {string} [hint] */
   function showLoadError(message, hint) {
     state.busy = false;
     setRefreshing(false);
@@ -295,7 +277,7 @@
     if (cur && cur !== document.body && cur.getAttribute && cur.getAttribute('data-fk') === key) return;
     const candidates = document.querySelectorAll('[data-fk]');
     for (let i = 0; i < candidates.length; i++) {
-      const el = candidates[i];
+      const el = /** @type {any} */ (candidates[i]);
       if (el.getAttribute('data-fk') === key && !el.disabled && el.offsetParent !== null) {
         el.focus({ preventScroll: true });
         return;
@@ -342,6 +324,7 @@
   // ==========================================
   // 共通の部品（タスク名・進捗の選択・タスクの行）
   // ==========================================
+  /** @param {Task} t @param {{ noLate?: boolean }} [opts] */
   function taskTags(t, opts) {
     const key = statusKey(t);
     let html = '';
@@ -736,7 +719,7 @@
       state.selDate = d;
       renderMonthlyGantt();
       if (focus) {
-        const b = document.querySelector(`#monthly-chart-container .g-day[data-day="${d.getDate()}"]`);
+        const b = /** @type {HTMLElement | null} */ (document.querySelector(`#monthly-chart-container .g-day[data-day="${d.getDate()}"]`));
         if (b) b.focus({ preventScroll: true });
       }
       return;
@@ -884,7 +867,7 @@
         if (items[i].getAttribute('data-key') === key) {
           items[i].scrollIntoView({ behavior: 'smooth', block: 'center' });
           items[i].classList.add('is-flash');
-          const toggle = items[i].querySelector('.sec-toggle');
+          const toggle = /** @type {HTMLElement | null} */ (items[i].querySelector('.sec-toggle'));
           if (toggle) toggle.focus({ preventScroll: true });
           setTimeout(() => items[i].classList.remove('is-flash'), 2000);
           break;
@@ -1236,7 +1219,7 @@
   }
   function readTaskFormSnapshot() {
     if (state.taskMode === 'edit' && $('task-edit-form')) {
-      const typeEl = document.querySelector('#task-modal input[name="te-type"]:checked');
+      const typeEl = /** @type {HTMLInputElement | null} */ (document.querySelector('#task-modal input[name="te-type"]:checked'));
       return JSON.stringify({
         name: $('te-name').value,
         type: typeEl ? typeEl.value : TYPE_MUST,
@@ -1439,16 +1422,15 @@
     if (empty) empty.classList.toggle('hidden', totalVisible > 0);
   }
   function setAllEditMembers(checked) {
-    document.querySelectorAll('#task-modal .mp-g, #task-modal .mp-x').forEach(cb => { cb.checked = false; });
-    document.querySelectorAll('#task-modal .mp-m').forEach(cb => { cb.checked = checked; });
+    document.querySelectorAll('#task-modal .mp-g, #task-modal .mp-x').forEach(cb => { /** @type {HTMLInputElement} */ (cb).checked = false; });
+    document.querySelectorAll('#task-modal .mp-m').forEach(cb => { /** @type {HTMLInputElement} */ (cb).checked = checked; });
     updateEditMemberSummary();
   }
 
   function collectEditMembers() {
-    const vals = sel => Array.from(document.querySelectorAll('#task-modal ' + sel + ':checked')).map(x => x.value);
+    const vals = sel => Array.from(document.querySelectorAll('#task-modal ' + sel + ':checked')).map(x => /** @type {HTMLInputElement} */ (x).value);
     const groups = vals('.mp-g'), members = vals('.mp-m'), extras = vals('.mp-x');
-    const masterN = (appData.masterMembers || []).length;
-    if (masterN > 0 && members.length === masterN && groups.length === 0 && extras.length === 0) return '全員';
+    if (isAllMembersSelected((appData.masterMembers || []).length, members.length, groups.length, extras.length)) return '全員';
     const all = groups.concat(members, extras);
     return all.length ? all.join(', ') : '未定';
   }
@@ -1460,6 +1442,7 @@
     el.textContent = value === '未定' ? '選ばないと「未定」' : (list.length > 4 ? list.slice(0, 4).join('、') + ' ほか' + (list.length - 4) + '件' : list.join('、'));
   }
 
+  /** @param {string} errorId @param {string} message @param {string} [fieldId] */
   function formError(errorId, message, fieldId) {
     const el = $(errorId);
     if (!el) return;
@@ -1485,7 +1468,7 @@
   function saveTaskEdit() {
     const t = findTask(state.taskId);
     if (!t || state.pending[t.id]) return;
-    const typeEl = document.querySelector('#task-modal input[name="te-type"]:checked');
+    const typeEl = /** @type {HTMLInputElement | null} */ (document.querySelector('#task-modal input[name="te-type"]:checked'));
     const f = {
       name: $('te-name').value.trim(),
       type: typeEl ? typeEl.value : TYPE_MUST,
@@ -1532,17 +1515,17 @@
   function taskDeleteHtml(t, canSend) {
     const leaders = appData.leaders || [];
     const desc = canSend
-      ? `リーダー（${leaders.map(n => esc(n) + ' さん').join('、')}）に承認依頼のメールを送ります。承認されるとタスクが削除されます。`
+      ? `リーダー（${leaders.map(n => n + ' さん').join('、')}）に承認依頼のメールを送ります。承認されるとタスクが削除されます。`
       : 'リーダーに承認依頼のメールを送ります。承認されるとタスクが削除されます。';
     const me = appData.me || '（不明）';
-    return `
+    return html`
       <form id="task-delete-form" novalidate>
         <p class="field-hint" style="margin-bottom: 14px;">${desc}</p>
-        ${canSend ? '' : `<p class="warn-box" role="alert">${esc(appData.leaderNotice || 'リーダーが設定されていないため、削除申請を送れません。管理者に連絡してください。')}</p>`}
-        <div class="target-box"><div class="k">対象タスク</div><div class="v">${esc(t.name)}</div></div>
+        ${canSend ? '' : raw(html`<p class="warn-box" role="alert">${appData.leaderNotice || 'リーダーが設定されていないため、削除申請を送れません。管理者に連絡してください。'}</p>`)}
+        <div class="target-box"><div class="k">対象タスク</div><div class="v">${t.name}</div></div>
         <div class="field">
           <div class="label">申請者</div>
-          <div class="readonly-field">${esc(me)}（ログイン中の名前）</div>
+          <div class="readonly-field">${me}（ログイン中の名前）</div>
         </div>
         <div class="field">
           <label class="label" for="td-reason">削除理由<span class="req" aria-hidden="true">*</span></label>
@@ -1625,8 +1608,8 @@
       if (!fk) return;
       const cur = document.activeElement;
       if (cur && cur !== document.body) return; // 保存中に利用者が別の場所へ移っていれば何もしない
-      const el = Array.from(document.querySelectorAll('[data-fk]'))
-        .find(x => x.getAttribute('data-fk') === fk && !x.disabled && x.offsetParent !== null);
+      const el = /** @type {any} */ (Array.from(document.querySelectorAll('[data-fk]'))
+        .find(x => x.getAttribute('data-fk') === fk && !(/** @type {any} */ (x)).disabled && (/** @type {HTMLElement} */ (x)).offsetParent !== null));
       if (el) el.focus({ preventScroll: true });
     };
 
@@ -1673,6 +1656,7 @@
     // 見えなくなったあとで文字も消す（読み上げソフトが古い通知を読まないように）
     toastTimer = setTimeout(() => { if ($('toast').classList.contains('is-off')) $('toast-message').textContent = ''; }, 300);
   }
+  /** @param {string} message @param {{ error?: boolean, onAction?: () => void, actionLabel?: string }} [opts] */
   function showToast(message, opts) {
     opts = opts || {};
     const el = $('toast'), btn = $('toast-action');
@@ -1699,8 +1683,8 @@
   function isModalOpen(id) { return !$(id).classList.contains('hidden'); }
   function topModalId() { return modalStack.length ? modalStack[modalStack.length - 1].id : ''; }
   function focusables(root) {
-    return Array.from(root.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'))
-      .filter(el => el.offsetParent !== null);
+    return /** @type {HTMLElement[]} */ (Array.from(root.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'))
+      .filter(el => /** @type {HTMLElement} */ (el).offsetParent !== null));
   }
   function focusModal(id) {
     const panel = $(id).querySelector('.modal-panel');
@@ -1709,7 +1693,7 @@
   }
   function openModal(id) {
     if (!isModalOpen(id)) {
-      const a = document.activeElement;
+      const a = /** @type {HTMLElement | null} */ (document.activeElement);
       modalStack.push({ id: id, opener: a, fk: a && a.getAttribute ? a.getAttribute('data-fk') : null });
       $(id).classList.remove('hidden');
       document.body.classList.add('modal-open');
@@ -1733,11 +1717,13 @@
     if (id === 'member-modal') state.member = '';
     if (!entry) return;
 
+    /** @type {any} */
     let target = entry.opener && document.contains(entry.opener) && entry.opener.offsetParent !== null ? entry.opener : null;
     if (!target && entry.fk) {
       const candidates = document.querySelectorAll('[data-fk]');
       for (let i = 0; i < candidates.length; i++) {
-        if (candidates[i].getAttribute('data-fk') === entry.fk && candidates[i].offsetParent !== null) { target = candidates[i]; break; }
+        const c = /** @type {HTMLElement} */ (candidates[i]);
+        if (c.getAttribute('data-fk') === entry.fk && c.offsetParent !== null) { target = c; break; }
       }
     }
     if (!target && modalStack.length) target = $(topModalId()).querySelector('.modal-panel');
@@ -1813,11 +1799,12 @@
 
   let pressedOnBackdrop = false;
   document.addEventListener('mousedown', e => {
-    pressedOnBackdrop = !!(e.target.classList && e.target.classList.contains('modal'));
+    const t = /** @type {HTMLElement | null} */ (e.target);
+    pressedOnBackdrop = !!(t && t.classList && t.classList.contains('modal'));
   });
 
   document.addEventListener('click', e => {
-    const target = e.target;
+    const target = /** @type {HTMLElement | null} */ (e.target);
     if (!target || !target.closest) return;
 
     // モーダルの外側（暗い部分）を押したら閉じる。入力途中のフォームは誤って閉じない。
@@ -1832,14 +1819,14 @@
       if (link.getAttribute('href') === '#') { e.preventDefault(); return; } // URLがまだ分からないリンク
     }
 
-    const el = target.closest('[data-action]');
+    const el = /** @type {any} */ (target.closest('[data-action]'));
     if (!el || el.disabled) return;
     const fn = ACTIONS[attr(el, 'data-action')];
     if (fn) fn(el, e);
   });
 
   document.addEventListener('change', e => {
-    const el = e.target;
+    const el = /** @type {any} */ (e.target);
     if (!el || !el.getAttribute) return;
     if (el.id === 'month-year' || el.id === 'month-num') {
       const y = Number($('month-year').value);
@@ -1879,22 +1866,26 @@
   });
 
   document.addEventListener('input', e => {
-    if (!e.target) return;
-    if (e.target.id === 'member-search') filterMemberRows();
-    else if (e.target.id === 'te-member-search') filterEditMembers();
+    const t = /** @type {HTMLElement | null} */ (e.target);
+    if (!t) return;
+    if (t.id === 'member-search') filterMemberRows();
+    else if (t.id === 'te-member-search') filterEditMembers();
   });
 
   document.addEventListener('submit', e => {
     e.preventDefault(); // この画面のフォームはページを移動させない
-    if (e.target.id === 'task-edit-form') saveTaskEdit();
-    else if (e.target.id === 'task-delete-form') sendDeleteRequest();
+    const t = /** @type {HTMLElement | null} */ (e.target);
+    if (!t) return;
+    if (t.id === 'task-edit-form') saveTaskEdit();
+    else if (t.id === 'task-delete-form') sendDeleteRequest();
   });
 
   document.addEventListener('keydown', e => {
     const top = topModalId();
+    const t = /** @type {any} */ (e.target);
 
     // 編集モーダルの担当者絞り込み欄で Enter を押してもフォームを送信しない
-    if (e.key === 'Enter' && !e.isComposing && e.target && e.target.id === 'te-member-search') {
+    if (e.key === 'Enter' && !e.isComposing && t && t.id === 'te-member-search') {
       e.preventDefault();
       return;
     }
@@ -1913,8 +1904,8 @@
         } else {
           closeModal(top);
         }
-      } else if (e.target && e.target.id === 'member-search') {
-        e.target.value = '';
+      } else if (t && t.id === 'member-search') {
+        t.value = '';
         filterMemberRows();
       }
       return;
@@ -1932,7 +1923,6 @@
       return;
     }
 
-    const t = e.target;
     if (!t || !t.closest) return;
 
     // 月別の日付: ← → で1日ずつ移動
@@ -1955,4 +1945,4 @@
   setMonthPicker();
   $('annual-year-display').textContent = state.annualYear + '年';
   fetchData(false);
-})();
+}

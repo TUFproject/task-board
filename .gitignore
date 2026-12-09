@@ -1,5 +1,5 @@
 # 原則すべてのファイル・フォルダを除外し、GitHub Pages の画面表示に必要なものだけを許可する（ホワイトリスト方式）
-# *.md（README.md 等）やバックエンド・設定ファイルはすべて自動で無視されます
+# *.md（README.md 等）やバックエンド・設定ファイル（jsconfig.json 等）はすべて自動で無視されます
 *
 
 !.gitignore
@@ -7,5 +7,9 @@
 !index.html
 !entry.html
 !login.html
+!css/
+!css/*.css
 !js/
 !js/*.js
+!js/lib/
+!js/lib/*.js

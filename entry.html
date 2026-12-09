@@ -10,44 +10,12 @@
   <title>タスク新規登録フォーム</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+JP:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <script src="js/api.js"></script>
-  <script src="js/entry.js" defer></script>
+  <link rel="stylesheet" href="css/base.css">
+  <script src="js/guard.js"></script>
+  <script type="module" src="js/entry.js"></script>
   <style>
-    /* ===== デザイントークン（ダッシュボード index.html と共通） ===== */
-    :root {
-      --bg: #FFFFFF;
-      --bg-sub: #F7F8FA;
-      --bg-hover: #EEF0F4;
-      --line: #E4E7EC;
-      --line-soft: #F0F2F5;
-      --line-strong: #D6DAE1;
-      --bg-page: #F3F4F6;      /* ページ背景（白いカードと入力欄を浮かせる） */
-      --field-border: #757D8A; /* 入力欄の枠（白・薄灰背景に対してもコントラスト比3:1以上） */
-      --field-border-hover: #4F5662;
-      --text: #14171C;
-      --text-2: #2F343C;
-      --text-muted: #4F5662;
-      --text-sub: #5D6470;
-      --st-prog: #3B6FE0;
-      --st-late-text: #C2410C;
-      --danger: #B42318;
-    }
-
-    *, *::before, *::after { box-sizing: border-box; }
-    body {
-      margin: 0;
-      background: var(--bg-page);
-      color: var(--text);
-      font-family: 'IBM Plex Sans JP', system-ui, -apple-system, 'Hiragino Sans', 'Yu Gothic UI', sans-serif;
-      font-size: 14px;
-      line-height: 1.5;
-    }
-    button, input, select, textarea { font: inherit; color: inherit; }
-    button { cursor: pointer; background: none; border: none; padding: 0; touch-action: manipulation; }
-    a, label, input, select { touch-action: manipulation; }
-    .hidden { display: none !important; }
-    .num { font-variant-numeric: tabular-nums; }
-    .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    /* ===== 登録画面固有スタイル（共通トークン・リセットは css/base.css） ===== */
+    body { background: var(--bg-page); }
 
     /* ===== 上部バー ===== */
     .topbar {
@@ -77,11 +45,7 @@
     @media (max-width: 639px) { .form-section { padding: 16px; } }
     .section-heading { margin: 0 0 12px; font-size: 15px; font-weight: 700; }
 
-    .field { display: flex; flex-direction: column; gap: 6px; }
     .field + .field { margin-top: 16px; }
-    .label { font-size: 14px; font-weight: 600; color: var(--text); }
-    .label .req { color: var(--danger); margin-left: 2px; }
-    .label .opt { font-size: 13px; font-weight: 400; color: var(--text-sub); margin-left: 6px; }
     .hint { font-size: 14px; color: var(--text-sub); }
     .grid-2 { display: grid; grid-template-columns: 1fr; gap: 16px; }
     @media (min-width: 640px) { .grid-2 { grid-template-columns: 1fr 1fr; } }
@@ -92,27 +56,17 @@
       border: 1px solid var(--field-border); border-radius: 6px; background: var(--bg);
       font-size: 15px;
     }
-    @media (max-width: 639px) {
+    @media (max-width: 767px) {
       .input, .select, .textarea { font-size: 16px; } /* iOS 自動ズーム防止 */
     }
-    .input::placeholder, .textarea::placeholder { color: #6E7582; }
     .textarea { min-height: 72px; resize: vertical; }
     .input:focus, .select:focus, .textarea:focus { outline: 2px solid var(--st-prog); outline-offset: -1px; border-color: transparent; }
-    .input[aria-invalid="true"], .textarea[aria-invalid="true"] { border-color: var(--danger); box-shadow: inset 0 0 0 1px var(--danger); }
-    .form-error { margin: 12px 0 8px; font-size: 14px; font-weight: 600; color: var(--danger); }
+    .form-error { margin: 12px 0 8px; }
     .form-error:empty { margin: 0; }
 
-    /* ===== ボタン ===== */
-    .btn {
-      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-      height: 40px; padding: 0 16px; border-radius: 6px;
-      font-size: 14px; font-weight: 600; white-space: nowrap; text-decoration: none; transition: background .15s;
-    }
-    .btn-primary { background: var(--text); color: #FFFFFF; }
-    .btn-outline { background: var(--bg); color: var(--text); border: 1px solid var(--field-border); }
-    .btn-ghost { color: var(--text-muted); }
+    /* ===== ボタン（基本は css/base.css） ===== */
+    .btn { height: 40px; padding: 0 16px; }
     .btn-sm { height: 34px; padding: 0 12px; font-size: 13px; }
-    .btn:disabled { opacity: .5; cursor: default; }
 
     /* ===== 種別（Must / Want）の選択 ===== */
     .choice-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }

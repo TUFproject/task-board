@@ -1,22 +1,30 @@
-(function () {
-  'use strict';
+// @ts-check
+import { auth, api } from './lib/api.js';
 
-  const next = new URLSearchParams(location.search).get('next') || '';
-  const dest = /^(index|entry)\.html(\?[^#]*)?$/.test(next) ? next : 'index.html';
+/** @typedef {import('./lib/types.js').LoginResult} LoginResult */
 
-  // すでにトークンがあれば検証済みの戻り先へ移す
-  if (auth.get()) {
-    location.replace(dest);
-    return;
-  }
+const next = new URLSearchParams(location.search).get('next') || '';
+const dest = /^(index|entry)\.html(\?[^#]*)?$/.test(next) ? next : 'index.html';
 
-  const form = document.getElementById('login-form');
-  const emailEl = document.getElementById('login-email');
-  const nameEl = document.getElementById('login-name');
-  const errorEl = document.getElementById('login-error');
-  const submitBtn = document.getElementById('login-btn');
+// すでにトークンがあれば検証済みの戻り先へ移す
+if (auth.get()) {
+  location.replace(dest);
+} else {
+  init();
+}
+
+function init() {
+  const form = /** @type {HTMLFormElement} */ (document.getElementById('login-form'));
+  const emailEl = /** @type {HTMLInputElement} */ (document.getElementById('login-email'));
+  const nameEl = /** @type {HTMLInputElement} */ (document.getElementById('login-name'));
+  const errorEl = /** @type {HTMLElement} */ (document.getElementById('login-error'));
+  const submitBtn = /** @type {HTMLButtonElement} */ (document.getElementById('login-btn'));
   let sending = false;
 
+  /**
+   * @param {string} message
+   * @param {HTMLElement} [invalidEl]
+   */
   function showError(message, invalidEl) {
     emailEl.removeAttribute('aria-invalid');
     nameEl.removeAttribute('aria-invalid');
@@ -56,6 +64,7 @@
     submitBtn.textContent = '確認しています…';
 
     try {
+      /** @type {LoginResult} */
       const res = await api('login', [{ email: email, name: name }]);
       if (res && res.success && res.token) {
         // 共有 PC で前の人の表示設定が残らないよう、設定だけを先にクリアしてから新トークンを保存する
@@ -66,11 +75,11 @@
       }
       showError((res && res.error) || 'ログインできませんでした');
     } catch (err) {
-      showError((err && err.message) || '通信エラーが起きました');
+      showError((err && /** @type {Error} */ (err).message) || '通信エラーが起きました');
     } finally {
       sending = false;
       submitBtn.disabled = false;
       submitBtn.textContent = 'ログイン';
     }
   });
-})();
+}

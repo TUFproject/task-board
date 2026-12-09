@@ -8,6 +8,7 @@
     throw new Error('Embedded context is not allowed');
   }
 
+  // 描画前の同期読み込みのため ES Module を import できない。TOKEN_KEY と遷移先は js/lib/api.js と揃えること
   const TOKEN_KEY = 'authToken';
   const currentPage = location.pathname.split('/').pop() || 'index.html';
 

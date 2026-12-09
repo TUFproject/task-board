@@ -133,3 +133,26 @@ export function tokensOf(str) {
 export function isAllMembersSelected(masterCount, checkedMemberCount, checkedGroupCount, checkedExtraCount = 0) {
   return masterCount > 0 && checkedMemberCount === masterCount && checkedGroupCount === 0 && checkedExtraCount === 0;
 }
+
+/** @type {import('./types.js').Limits} */
+export const DEFAULT_LIMITS = { name: 100, category: 50, section: 50, member: 500, note: 500, reason: 300, hoursMax: 9999 };
+
+/**
+ * タスク登録・編集で共通の画面側入力チェック。エラー時は { field, message }、問題なければ null を返す。
+ * @param {{ name: string, startDate: string, endDate: string, hours: string, hoursBad?: boolean }} fields
+ * @param {Pick<import('./types.js').Limits, 'hoursMax'>} limits
+ * @returns {{ field: 'name' | 'startDate' | 'endDate' | 'hours', message: string } | null}
+ */
+export function validateTaskFields(fields, limits) {
+  if (!fields.name) return { field: 'name', message: 'タスク内容を入力してください。' };
+  if (!fields.startDate) return { field: 'startDate', message: '開始日を入力してください。' };
+  if (!fields.endDate) return { field: 'endDate', message: '終了日を入力してください。' };
+  if (fields.startDate > fields.endDate) {
+    return { field: 'endDate', message: '終了日は開始日と同じ日か、それより後にしてください。' };
+  }
+  const hoursMax = Number(limits && limits.hoursMax) > 0 ? Number(limits.hoursMax) : DEFAULT_LIMITS.hoursMax;
+  if (fields.hoursBad || (fields.hours !== '' && (!isFinite(Number(fields.hours)) || Number(fields.hours) < 0 || Number(fields.hours) > hoursMax))) {
+    return { field: 'hours', message: `想定工数は 0〜${hoursMax} の数字で入力してください。` };
+  }
+  return null;
+}

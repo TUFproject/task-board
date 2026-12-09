@@ -8,6 +8,7 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src https://script.google.com https://script.googleusercontent.com; img-src 'self' data:; base-uri 'none'; form-action 'self'">
   <style id="anti-clickjack">body{display:none!important;}</style>
   <title>工程・タスク管理ダッシュボード</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2314171C'/%3E%3Cpath d='M9 11h14M9 16h10M9 21h7' stroke='%23FFF' stroke-width='2.6' stroke-linecap='round'/%3E%3C/svg%3E">
   <!-- 外部のスクリプトは読み込まない（CSP で script-src 'self' に制限）。
        外部から読むのは書体のスタイルシートだけで、読み込めなくても端末の書体で表示される。 -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -86,7 +87,7 @@
     .btn-danger-text { color: var(--danger); }
     .btn-icon { width: 44px; height: 44px; padding: 0; }
     .btn-sm { height: 34px; padding: 0 12px; }
-    .btn:disabled, .btn[aria-disabled="true"] { opacity: .5; cursor: default; }
+    .btn[aria-disabled="true"] { opacity: .5; cursor: default; }
     .btn.is-busy svg { animation: spin .8s linear infinite; }
     @media (max-width: 767px) { .modal .btn { height: 44px; } }
 
@@ -112,6 +113,7 @@
       font-size: 13px; color: var(--text-2); transition: border-color .15s, color .15s, background .15s;
     }
     .chip.is-on { background: var(--text); border-color: var(--text); color: #FFFFFF; }
+    @media (max-width: 767px) { .chip { min-height: 40px; padding: 0 12px; } }
 
     /* 文字の形をしたボタン（タスク名など。押すと詳細が開く） */
     .link-btn {
@@ -147,6 +149,7 @@
     /* 絞り込み（表示する人・完了を隠す） */
     .filter { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; color: var(--text-sub); }
     .filter .select { height: 36px; max-width: 200px; font-size: 14px; }
+    @media (max-width: 767px) { .filter .select { height: 44px; font-size: 16px; } }
     .check { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; font-size: 14px; color: var(--text-2); cursor: pointer; }
     .check input, .mp input, .radio-row input { width: 18px; height: 18px; margin: 0; accent-color: var(--text); flex-shrink: 0; }
 
@@ -315,6 +318,7 @@
       font-size: 14px; font-weight: 600; color: var(--text); padding: 0 4px; cursor: pointer;
     }
     .month-sel:focus { outline: 2px solid var(--st-prog); outline-offset: -2px; border-radius: 4px; }
+    @media (max-width: 767px) { .month-sel { font-size: 16px; } }
 
     /* ===== 担当セクション ===== */
     .chip-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }

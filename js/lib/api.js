@@ -3,9 +3,16 @@
 
 // GAS の新しいデプロイの URL（/exec で終わるもの）
 export const API_URL = 'https://script.google.com/macros/s/AKfycbzKxjJyYSOOXV-HvxS8ImP_yXWgjo-abUv-3D4EY2MPxOa8aMisZJfIIHEnTrFOgHQPwA/exec';
+// js/guard.js は描画前に同期読み込みするため import できず、TOKEN_KEY と遷移ロジックを同じ値で持っている
 export const TOKEN_KEY = 'authToken';
-// 共有 PC で前の人の表示設定が残らないよう、ログアウト・ログイン切替時に一緒に消すキー
-const USER_PREF_KEYS = ['dayTasksWho', 'recentMembers', 'dismissWhoTip', 'ganttHideDone'];
+// 共有 PC で前の人の表示設定が残らないよう、画面側の保存キーも必ずこの一覧から参照する
+export const PREF_KEYS = {
+  who: 'dayTasksWho',
+  recentMembers: 'recentMembers',
+  dismissWhoTip: 'dismissWhoTip',
+  ganttHideDone: 'ganttHideDone'
+};
+const USER_PREF_KEYS = Object.values(PREF_KEYS);
 
 const currentPage = location.pathname.split('/').pop() || 'index.html';
 

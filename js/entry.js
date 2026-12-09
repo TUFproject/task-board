@@ -1,7 +1,7 @@
 // @ts-check
 import { auth, logout, api } from './lib/api.js';
 import { html, raw } from './lib/html.js';
-import { todayStr, sortGroupsByGrade, searchKey, tokensOf, isAllMembersSelected } from './lib/domain.js';
+import { todayStr, sortGroupsByGrade, searchKey, tokensOf, isAllMembersSelected, DEFAULT_LIMITS, validateTaskFields } from './lib/domain.js';
 
 /** @typedef {import('./lib/types.js').EntryFormData} EntryFormData */
 /** @typedef {import('./lib/types.js').EntryTaskSummary} EntryTaskSummary */
@@ -22,7 +22,7 @@ function init() {
   /** @type {Record<string, string[]>} */
   let groupSections = {};
   /** @type {Limits} */
-  let limits = { name: 100, category: 50, section: 50, member: 500, note: 500, reason: 300, hoursMax: 9999 };
+  let limits = Object.assign({}, DEFAULT_LIMITS);
   /** @type {Record<string, string> | null} */
   let pendingTask = null;
   let formReady = false;
@@ -59,7 +59,8 @@ function init() {
     const userEl = document.getElementById('auth-user');
     const logoutBtn = document.getElementById('logout-btn');
     if (userEl) {
-      userEl.textContent = me ? 'ログイン中: ' + me : '';
+      userEl.textContent = me;
+      userEl.setAttribute('aria-label', me ? 'ログイン中: ' + me : '');
       userEl.classList.toggle('hidden', !me);
     }
     if (logoutBtn) logoutBtn.classList.toggle('hidden', !me);
@@ -188,16 +189,20 @@ function init() {
     document.getElementById('picker-empty').classList.toggle('hidden', visibleTotal > 0);
   }
 
+  function isAllSelected() {
+    return isAllMembersSelected(
+      masterMembers.length,
+      document.querySelectorAll('.member-cb:checked').length,
+      document.querySelectorAll('.group-cb:checked').length
+    );
+  }
+
   // 選択内容を、閉じているときのボタンとパネル下部の件数に反映する
   function onSelectionChange() {
     const selected = getSelectedTokens();
     const display = document.getElementById('selected-members-display');
     const count = document.getElementById('picker-count');
-    const allMembersSelected = isAllMembersSelected(
-      masterMembers.length,
-      document.querySelectorAll('.member-cb:checked').length,
-      document.querySelectorAll('.group-cb:checked').length
-    );
+    const allMembersSelected = isAllSelected();
 
     if (selected.length === 0) {
       display.innerHTML = '<span class="placeholder">未定</span>';
@@ -276,7 +281,7 @@ function init() {
       const selected = checkedGroups.includes(g);
       out += html`<div class="suggest-group${selected ? ' is-selected' : ''}">${g}${selected ? '（選択中）' : ''}</div>`;
       out += secs.map(s => html`
-        <button type="button" class="suggest-item${s === current ? ' is-current' : ''}" role="option" aria-selected="${s === current}"
+        <button type="button" class="suggest-item${s === current ? ' is-current' : ''}" role="option" aria-selected="${s === current ? 'true' : 'false'}"
                 data-section="${s}">
           <span>${s}</span>
           ${s === current ? raw(CHECK_SVG) : ''}
@@ -367,25 +372,13 @@ function init() {
     const startDate = startInput.value;
     const endDate = endInput.value;
 
-    if (!nameInput.value.trim()) {
-      showFormError('タスク内容を入力してください。', nameInput);
-      return;
-    }
-    if (!startDate) {
-      showFormError('開始日を入力してください。', startInput);
-      return;
-    }
-    if (!endDate) {
-      showFormError('終了日を入力してください。', endInput);
-      return;
-    }
-    if (startDate > endDate) {
-      showFormError('終了日は開始日と同じ日か、それより後にしてください。', endInput);
-      return;
-    }
+    const nameValue = nameInput.value.trim();
+    const hoursBad = !!(hoursInput.validity && hoursInput.validity.badInput);
     const hoursValue = hoursInput.value.trim();
-    if (hoursValue !== '' && (!isFinite(Number(hoursValue)) || Number(hoursValue) < 0 || Number(hoursValue) > limits.hoursMax)) {
-      showFormError(`想定工数は 0〜${limits.hoursMax} の数字で入力してください。`, hoursInput);
+    const err = validateTaskFields({ name: nameValue, startDate, endDate, hours: hoursValue, hoursBad }, limits);
+    if (err) {
+      const fieldMap = { name: nameInput, startDate: startInput, endDate: endInput, hours: hoursInput };
+      showFormError(err.message, fieldMap[err.field]);
       return;
     }
 
@@ -393,11 +386,7 @@ function init() {
     const selectedTokens = getSelectedTokens();
 
     // 個人を全員選び、グループを選んでいないときだけ「全員」として登録する
-    const allMembersSelected = isAllMembersSelected(
-      masterMembers.length,
-      document.querySelectorAll('.member-cb:checked').length,
-      document.querySelectorAll('.group-cb:checked').length
-    );
+    const allMembersSelected = isAllSelected();
     let memberString = '未定';
     if (allMembersSelected) {
       memberString = '全員';
@@ -406,7 +395,7 @@ function init() {
     }
 
     pendingTask = {
-      name: nameInput.value.trim(),
+      name: nameValue,
       type: selectedType,
       category: /** @type {HTMLInputElement} */ (document.getElementById('category')).value.trim(),
       section: /** @type {HTMLInputElement} */ (document.getElementById('section')).value.trim(),
@@ -455,7 +444,7 @@ function init() {
       const overlapCount = existingTasks.filter(t => {
         if (t.status === '完了' || t.status === '削除依頼中') return false;
 
-        const tMembers = t.resolvedMembers || resolveTokensToMembers(tokensOf(t.member));
+        const tMembers = Array.isArray(t.resolvedMembers) ? t.resolvedMembers : resolveTokensToMembers(tokensOf(t.member));
         if (!tMembers.includes(m) && t.member !== '全員') return false;
 
         // 'yyyy-MM-dd' 形式は文字列比較で日付の前後関係をそのまま判定できる

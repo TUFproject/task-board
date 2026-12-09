@@ -1,14 +1,19 @@
 // @ts-check
-import { auth, logout, api } from './lib/api.js';
+import { auth, logout, api, PREF_KEYS } from './lib/api.js';
 import { esc, html, raw } from './lib/html.js';
 import {
   pad2, parseYmd, todayStart, addDays, dayDiff, sameDay,
-  sortGroupsByGrade, searchKey, tokensOf, isAllMembersSelected
+  sortGroupsByGrade, searchKey, tokensOf, isAllMembersSelected,
+  DEFAULT_LIMITS, validateTaskFields
 } from './lib/domain.js';
 
 /** @typedef {import('./lib/types.js').ProjectData} ProjectData */
 /** @typedef {import('./lib/types.js').Task} Task */
 /** @typedef {import('./lib/types.js').Limits} Limits */
+/** @typedef {import('./lib/types.js').UpdateTaskResult} UpdateTaskResult */
+/** @typedef {import('./lib/types.js').UpdateStatusResult} UpdateStatusResult */
+/** @typedef {import('./lib/types.js').DeleteRequestResult} DeleteRequestResult */
+/** @typedef {import('./lib/types.js').CancelDeleteResult} CancelDeleteResult */
 
 if (auth.get()) {
   init();
@@ -31,7 +36,7 @@ function init() {
   const TABS = ['home', 'annual', 'monthly', 'sections', 'members'];
   const SOON_DAYS = 7; // 「今日の作業」で「もうすぐ」として扱う日数
   /** @type {Limits} */
-  let LIMITS = { name: 100, category: 50, section: 50, member: 500, note: 500, reason: 300, hoursMax: 9999 };
+  let LIMITS = Object.assign({}, DEFAULT_LIMITS);
 
   /** @returns {ProjectData} */
   function emptyData() {
@@ -48,13 +53,13 @@ function init() {
 
   /** @type {ProjectData} */
   let appData = emptyData();
-  let whoChosen = store.get('dayTasksWho', null) !== null;
+  let whoChosen = store.get(PREF_KEYS.who, null) !== null;
   const now0 = new Date();
   const state = {
     loaded: false, busy: false,
     tab: 'home',
-    who: store.get('dayTasksWho', 'ALL'),          // 表示する人（担当者名 / 'ALL'）
-    hideDone: store.get('ganttHideDone', '0') === '1',
+    who: store.get(PREF_KEYS.who, 'ALL'),          // 表示する人（担当者名 / 'ALL'）
+    hideDone: store.get(PREF_KEYS.ganttHideDone, '0') === '1',
     annualYear: now0.getFullYear(),
     monthlyYear: now0.getFullYear(),
     monthlyMonth: now0.getMonth() + 1,
@@ -65,7 +70,7 @@ function init() {
     taskId: '', taskMode: 'view',                  // タスクモーダル（view / edit / delete）
     taskSnapshot: null,                            // 入力途中の離脱確認に使う初期値
     discardNext: null,                             // 破棄確認後に実行する遷移
-    whoTipDismissed: store.get('dismissWhoTip', '0') === '1',
+    whoTipDismissed: store.get(PREF_KEYS.dismissWhoTip, '0') === '1',
     pending: {}                                    // 保存中のタスクID
   };
 
@@ -77,9 +82,12 @@ function init() {
 
   /** @param {Task} t */
   function isMust(t) {
-    const s = String(t.type || '').toLowerCase();
-    return !(s.indexOf('want') !== -1 || s.indexOf('したい') !== -1);
+    return t.type !== TYPE_WANT;
   }
+  /** @param {Task} a @param {Task} b */
+  const byEnd = (a, b) => String(a.endDate).localeCompare(String(b.endDate));
+  /** @param {Task} a @param {Task} b */
+  const byStart = (a, b) => String(a.startDate).localeCompare(String(b.startDate));
   // 終了日を過ぎても完了していないタスクを「遅延」として表示する（データは変更しない）
   /** @param {Task} t */
   function isLate(t) {
@@ -109,18 +117,12 @@ function init() {
   function knownMembers() { return Array.from(new Set((appData.masterMembers || []).concat(appData.members || []))); }
   function allGroupNames() { return Array.from(new Set(Object.keys(appData.groups).concat(Object.keys(appData.groupSections)))); }
 
-  // グループ名を考慮して、その人のタスクか判定する
+  // グループ名を考慮して、その人のタスクか判定する（サーバーが resolvedMembers に展開済み）
   /** @param {Task} task @param {string} memberName */
   function isAssigned(task, memberName) {
     if (task.member === '全員') return true;
-    if (task.resolvedMembers && task.resolvedMembers.indexOf(memberName) !== -1) return true;
-    const tokens = tokensOf(task.member);
-    if (tokens.indexOf(memberName) !== -1) return true;
-    return tokens.some(t => {
-      const g = appData.groups;
-      const members = Object.prototype.hasOwnProperty.call(g, t) && Array.isArray(g[t]) ? g[t] : [];
-      return members.indexOf(memberName) !== -1;
-    });
+    if (Array.isArray(task.resolvedMembers)) return task.resolvedMembers.indexOf(memberName) !== -1;
+    return tokensOf(task.member).indexOf(memberName) !== -1;
   }
   function whoTasks() {
     return state.who === 'ALL' ? appData.tasks : appData.tasks.filter(t => isAssigned(t, state.who));
@@ -172,9 +174,6 @@ function init() {
   // ==========================================
   // サーバーとの通信
   // ==========================================
-  function server(name, args, onOk, onFail) {
-    api(name, args).then(onOk, onFail);
-  }
   function errText(err) { return err && err.message ? err.message : String(err || '不明なエラー'); }
 
   function setRefreshing(on) {
@@ -207,7 +206,7 @@ function init() {
     }
     setRefreshing(true);
 
-    server('getProjectData', [], data => {
+    api('getProjectData', []).then(/** @param {ProjectData} data */ data => {
       state.busy = false;
       setRefreshing(false);
       const wasLoaded = state.loaded;
@@ -261,8 +260,6 @@ function init() {
     });
     document.querySelectorAll('.js-logout-mobile').forEach(el => el.classList.toggle('hidden', !me));
 
-    const url = entryUrl();
-    document.querySelectorAll('.js-entry-link').forEach(a => { a.setAttribute('href', url); });
     const t = new Date();
     document.querySelectorAll('.js-updated-at').forEach(el => { el.textContent = '最終更新 ' + pad2(t.getHours()) + ':' + pad2(t.getMinutes()); });
 
@@ -275,6 +272,23 @@ function init() {
   // ==========================================
   // 描画の入口
   // ==========================================
+  /**
+   * 同じ data-fk を持つ表示中の要素を探す（描き直し後・モーダル閉鎖後のフォーカス復帰用）
+   * @param {string} key
+   * @param {boolean} [requireEnabled]
+   * @returns {any}
+   */
+  function findFocusableByKey(key, requireEnabled = false) {
+    const candidates = document.querySelectorAll('[data-fk]');
+    for (let i = 0; i < candidates.length; i++) {
+      const el = /** @type {any} */ (candidates[i]);
+      if (el.getAttribute('data-fk') === key && (!requireEnabled || !el.disabled) && el.offsetParent !== null) {
+        return el;
+      }
+    }
+    return null;
+  }
+
   // 描き直すと操作中の部品が作り直されるので、同じ部品（data-fk が同じもの）にフォーカスを戻す
   function keepFocus(fn) {
     const a = document.activeElement;
@@ -283,14 +297,8 @@ function init() {
     if (!key) return;
     const cur = document.activeElement;
     if (cur && cur !== document.body && cur.getAttribute && cur.getAttribute('data-fk') === key) return;
-    const candidates = document.querySelectorAll('[data-fk]');
-    for (let i = 0; i < candidates.length; i++) {
-      const el = /** @type {any} */ (candidates[i]);
-      if (el.getAttribute('data-fk') === key && !el.disabled && el.offsetParent !== null) {
-        el.focus({ preventScroll: true });
-        return;
-      }
-    }
+    const el = findFocusableByKey(key, true);
+    if (el) el.focus({ preventScroll: true });
   }
 
   // 非表示タブの描画を切り替え時まで遅らせ、進捗更新や絞り込み時の描画負荷を抑える
@@ -335,11 +343,11 @@ function init() {
   /** @param {Task} t @param {{ noLate?: boolean }} [opts] */
   function taskTags(t, opts) {
     const key = statusKey(t);
-    let html = '';
-    if (key === 'late' && !(opts && opts.noLate)) html += '<span class="tag-late">遅延</span>';
-    if (key === 'del') html += '<span class="tag-del">削除依頼中</span>';
-    if (!isMust(t)) html += '<span class="tag-want">Want</span>';
-    return html;
+    let out = '';
+    if (key === 'late' && !(opts && opts.noLate)) out += '<span class="tag-late">遅延</span>';
+    if (key === 'del') out += '<span class="tag-del">削除依頼中</span>';
+    if (!isMust(t)) out += '<span class="tag-want">Want</span>';
+    return out;
   }
 
   // タスク名（押すと詳細が開く）。IDが無いタスクは特定できないので文字だけ出す。
@@ -348,14 +356,16 @@ function init() {
     return `<button type="button" class="link-btn" data-action="task" data-id="${esc(t.id)}" data-fk="nm-${ctx}-${esc(t.id)}">${esc(t.name)}</button>`;
   }
 
-  function statusSelectHtml(t, ctx) {
+  /** @param {Task} t @param {string} ctx @param {string} [selectId] */
+  function statusSelectHtml(t, ctx, selectId = '') {
     const del = t.status === ST_DEL;
     const disabled = del || !t.id || !!state.pending[t.id];
     const cur = STATUSES.indexOf(t.status) !== -1 ? t.status : STATUSES[0];
     let opts = STATUSES.map(s => `<option value="${s}"${!del && cur === s ? ' selected' : ''}>${s}</option>`).join('');
     if (del) opts += `<option value="${ST_DEL}" selected>${ST_DEL}</option>`;
     const why = del ? ' title="削除申請中は変更できません"' : (!t.id ? ' title="タスクIDが無いため変更できません"' : '');
-    return `<select class="select" data-change="status" data-id="${esc(t.id)}" data-fk="st-${ctx}-${esc(t.id)}" aria-label="「${esc(t.name)}」の進捗"${why}${disabled ? ' disabled' : ''}>${opts}</select>`;
+    const idAttr = selectId ? ` id="${esc(selectId)}"` : '';
+    return `<select${idAttr} class="select" data-change="status" data-id="${esc(t.id)}" data-fk="st-${ctx}-${esc(t.id)}" aria-label="「${esc(t.name)}」の進捗"${why}${disabled ? ' disabled' : ''}>${opts}</select>`;
   }
 
   // 1行のタスク（今日の作業・日別の作業）。mode: 'late'（何日遅れか）/ 'due'（締切まで）/ 'start'（開始まで）
@@ -403,19 +413,18 @@ function init() {
     $('home-title').textContent = state.who === 'ALL' ? '今日の作業' : `${state.who} さんの今日の作業`;
     $('home-date').textContent = `${today.getMonth() + 1}月${today.getDate()}日（${WEEKDAYS[today.getDay()]}）`;
 
-    let html = '';
+    let out = '';
     if (appData.skippedRows > 0) {
-      html += `<p class="notice">開始日・終了日が読み取れない、または開始日が終了日より後のため表示していない行が ${Number(appData.skippedRows)} 件あります。スプレッドシートの「タスク一覧」で日付を確認してください。</p>`;
+      out += `<p class="notice">開始日・終了日が読み取れない、または開始日が終了日より後のため表示していない行が ${Number(appData.skippedRows)} 件あります。スプレッドシートの「タスク一覧」で日付を確認してください。</p>`;
     }
 
     if (appData.tasks.length === 0) {
-      const url = entryUrl();
-      html += `<div class="empty-box">
+      out += `<div class="empty-box">
         <p style="font-weight: 600;">タスクがまだ登録されていません</p>
         <p>最初のタスクを登録すると、ここに今日進める作業が表示されます。</p>
-        ${url !== '#' ? `<a href="${esc(url)}" class="btn btn-primary">タスクを登録</a>` : ''}
+        <a href="${esc(entryUrl())}" class="btn btn-primary">タスクを登録</a>
       </div>`;
-      $('home-body').innerHTML = html;
+      $('home-body').innerHTML = out;
       return;
     }
 
@@ -432,12 +441,10 @@ function init() {
       else if (s <= today) g.active.push(t);
       else if (s <= soonEnd) g.upcoming.push(t);
     });
-    const byEnd = (a, b) => String(a.endDate).localeCompare(String(b.endDate));
-    const byStart = (a, b) => String(a.startDate).localeCompare(String(b.startDate));
     g.late.sort(byEnd); g.due.sort(byStart); g.soon.sort(byEnd); g.active.sort(byEnd); g.upcoming.sort(byStart);
     const total = g.late.length + g.due.length + g.soon.length + g.active.length + g.upcoming.length;
 
-    html += `<p class="home-summary num" aria-label="件数のまとめ">
+    out += `<p class="home-summary num" aria-label="件数のまとめ">
       <span class="${g.late.length ? 'is-late' : ''}">遅延<b>${g.late.length}</b>件</span>
       <span>今日が締切<b>${g.due.length}</b>件</span>
       <span>${SOON_DAYS}日以内に締切<b>${g.soon.length}</b>件</span>
@@ -445,7 +452,7 @@ function init() {
       <span>${SOON_DAYS}日以内に開始<b>${g.upcoming.length}</b>件</span>
     </p>`;
     if (state.who === 'ALL' && knownMembers().length > 0 && !state.whoTipDismissed) {
-      html += `<div class="notice notice-row">
+      out += `<div class="notice notice-row">
         <span>「表示する人」で自分の名前を選ぶと、次回からも自分の作業だけが表示されます。</span>
         <button type="button" class="notice-close" data-action="dismiss-who-tip" aria-label="この案内を閉じる">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
@@ -455,18 +462,18 @@ function init() {
 
     if (total === 0) {
       const doneN = mineAll.filter(t => t.status === ST_DONE).length;
-      html += `<div class="empty-box">
+      out += `<div class="empty-box">
         <p style="font-weight: 600;">${state.who === 'ALL' ? '今日進める作業はありません' : `${esc(state.who)} さんが今日進める作業はありません`}</p>
         <p>遅延・期間中・${SOON_DAYS}日以内に始まる作業がないときに表示されます。${doneN ? `完了済みは ${doneN} 件です。` : ''}先の予定は「年間」「月別」で確認できます。</p>
       </div>`;
     } else {
-      html += taskGroupHtml('遅延（締切を過ぎています）', g.late, today, 'late', 'home')
+      out += taskGroupHtml('遅延（締切を過ぎています）', g.late, today, 'late', 'home')
         + taskGroupHtml('今日が締切', g.due, today, 'due', 'home')
         + taskGroupHtml(`${SOON_DAYS}日以内に締切`, g.soon, today, 'due', 'home')
         + taskGroupHtml('期間中（締切は8日以上先）', g.active, today, 'due', 'home')
         + taskGroupHtml(`${SOON_DAYS}日以内に開始`, g.upcoming, today, 'start', 'home');
     }
-    $('home-body').innerHTML = html;
+    $('home-body').innerHTML = out;
   }
 
   // ==========================================
@@ -525,7 +532,7 @@ function init() {
                       aria-pressed="${c.selected ? 'true' : 'false'}" aria-label="${esc(c.aria || '')}">${inner}</button>`;
     }).join('');
 
-    let html = `<div class="gantt${opts.selectable ? ' is-selectable' : ''}" style="--cols:${columns.length}; --col-min:${Number(opts.minColPx)}px; --col-min-sp:${Number(opts.minColPxMobile)}px;">
+    let out = `<div class="gantt${opts.selectable ? ' is-selectable' : ''}" style="--cols:${columns.length}; --col-min:${Number(opts.minColPx)}px; --col-min-sp:${Number(opts.minColPxMobile)}px;">
       <div class="g-overlay" aria-hidden="true">${overlay}</div>
       <div class="g-row g-head">
         <div class="g-cell-name">タスク</div>
@@ -537,7 +544,7 @@ function init() {
       </div>`;
 
     if (rows.length === 0) {
-      html += `<div class="g-empty-wrap"><div class="g-empty">${esc(opts.emptyText)}</div></div>`;
+      out += `<div class="g-empty-wrap"><div class="g-empty">${esc(opts.emptyText)}</div></div>`;
     } else {
       rows.forEach((row, rowIndex) => {
         const t = row.t, s = row.s, e = row.e;
@@ -558,7 +565,7 @@ function init() {
           ? `<span ${barAttrs} data-action="task" data-id="${esc(t.id)}" aria-hidden="true"></span>`
           : `<span ${barAttrs}></span>`;
 
-        html += `
+        out += `
           <div class="g-row${rowIndex % 2 ? ' is-even' : ''}">
             <div class="g-cell-name">
               <div class="g-title">${nameHtml}${taskTags(t)}</div>
@@ -570,8 +577,8 @@ function init() {
       });
     }
 
-    html += '</div>';
-    container.innerHTML = html;
+    out += '</div>';
+    container.innerHTML = out;
 
     // 同じ年・月の描き直し（進捗更新など）なら横スクロール位置を保つ。
     // 年・月が変わったとき・初回は今日の位置へ移動する（非表示中ならタブを開いたときに移動）。
@@ -759,8 +766,6 @@ function init() {
       return s && e && s <= d && e >= d;
     });
     const active = inRange.filter(t => t.status !== ST_DONE && t.status !== ST_DEL);
-    const byEnd = (a, b) => String(a.endDate).localeCompare(String(b.endDate));
-    const byStart = (a, b) => String(a.startDate).localeCompare(String(b.startDate));
     const late = (isToday ? mine.filter(isLate) : []).sort(byEnd);
     const isOn = str => sameDay(parseYmd(str), d);
     const due = active.filter(t => isOn(t.endDate)).sort(byStart);
@@ -912,7 +917,7 @@ function init() {
     groupNames.forEach(g => (appData.groupSections[g] || []).forEach(s => allMasterSections.add(s)));
     const targetGroups = state.secFilter === 'ALL' ? sortGroupsByGrade(groupNames) : groupNames.filter(g => g === state.secFilter);
 
-    let html = targetGroups.map(groupName => {
+    let out = targetGroups.map(groupName => {
       const members = appData.groups[groupName] || [];
       const sections = appData.groupSections[groupName] || [];
       const groupTasks = [];
@@ -952,7 +957,7 @@ function init() {
             body = sum.total === 0
               ? `<div class="sec-note">
                    <span>「${esc(sec)}」のタスクはまだ登録されていません。</span>
-                   ${url !== '#' ? `<a href="${esc(url)}" class="btn btn-outline">このセクションのタスクを登録</a>` : ''}
+                   <a href="${esc(url)}" class="btn btn-outline">このセクションのタスクを登録</a>
                  </div>`
               : taskTableHtml(tasks, false, 'sec');
           }
@@ -970,10 +975,10 @@ function init() {
                   <span class="sec-count">完了 ${sum.done}/${sum.total}${sum.hours > 0 ? ` · ${sum.hours}h` : ''}</span>
                   ${stackedBar(sum, 'sec-bar')}
                   <span class="sec-rate">${sum.total > 0 ? sum.rate + '%' : '—'}</span>
-                  ${url !== '#' ? `<a href="${esc(url)}" class="btn btn-ghost sec-add" aria-label="「${esc(sec)}」にタスクを追加">
+                  <a href="${esc(url)}" class="btn btn-ghost sec-add" aria-label="「${esc(sec)}」にタスクを追加">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
                     <span class="pc-only">追加</span>
-                  </a>` : ''}
+                  </a>
                 </div>
               </div>
               ${body}
@@ -1002,7 +1007,7 @@ function init() {
       const unlinked = appData.tasks.filter(t => !sectionList.some(sec => isLinkedToSection(t, sec)));
       if (unlinked.length > 0) {
         const open = state.expanded.has(UNLINKED_KEY);
-        html += `
+        out += `
           <section class="sec-group">
             <div class="sec-list">
               <div class="sec-item" data-key="${UNLINKED_KEY}">
@@ -1021,7 +1026,7 @@ function init() {
       }
     }
 
-    viewContainer.innerHTML = html;
+    viewContainer.innerHTML = out;
   }
 
   // ==========================================
@@ -1139,13 +1144,13 @@ function init() {
   // 最近開いた担当者（この端末のブラウザにだけ保存）
   function loadRecentMembers() {
     try {
-      const list = JSON.parse(store.get('recentMembers', '[]'));
+      const list = JSON.parse(store.get(PREF_KEYS.recentMembers, '[]'));
       return Array.isArray(list) ? list.filter(x => typeof x === 'string').slice(0, 3) : [];
     } catch (e) { return []; }
   }
   function rememberRecentMember(name) {
     const list = [name].concat(loadRecentMembers().filter(x => x !== name)).slice(0, 3);
-    store.set('recentMembers', JSON.stringify(list));
+    store.set(PREF_KEYS.recentMembers, JSON.stringify(list));
     renderRecentMembers();
   }
   function renderRecentMembers() {
@@ -1334,7 +1339,7 @@ function init() {
       <div class="td-status">
         <label for="td-status-select">進捗</label>
         <span class="swatch st-${key}" title="${STATUS_LABEL[key]}"></span>
-        ${statusSelectHtml(t, 'td').replace('<select ', '<select id="td-status-select" ')}
+        ${statusSelectHtml(t, 'td', 'td-status-select')}
         <span class="saved-hint">選ぶとすぐ保存されます</span>
       </div>
       ${t.status === ST_DEL ? '<p class="td-pending">このタスクは削除申請中です。リーダーが承認すると削除されます。編集や進捗の変更をするには、先に申請を取り消してください。</p>' : ''}`;
@@ -1489,12 +1494,12 @@ function init() {
       note: $('te-note').value.trim()
     };
     // 画面側での確認（同じ確認をサーバー側でも行う）
-    if (!f.name) return formError('te-error', 'タスク内容を入力してください。', 'te-name');
-    if (!f.startDate) return formError('te-error', '開始日を入力してください。', 'te-start');
-    if (!f.endDate) return formError('te-error', '終了日を入力してください。', 'te-end');
-    if (f.startDate > f.endDate) return formError('te-error', '終了日は開始日と同じ日か、それより後にしてください。', 'te-end');
-    if (f.hours !== '' && (!isFinite(Number(f.hours)) || Number(f.hours) < 0 || Number(f.hours) > LIMITS.hoursMax)) {
-      return formError('te-error', `想定工数は 0〜${LIMITS.hoursMax} の数字で入力してください。`, 'te-hours');
+    const hoursEl = $('te-hours');
+    const hoursBad = !!(hoursEl && hoursEl.validity && hoursEl.validity.badInput);
+    const err = validateTaskFields({ name: f.name, startDate: f.startDate, endDate: f.endDate, hours: f.hours, hoursBad }, LIMITS);
+    if (err) {
+      const fieldIdMap = { name: 'te-name', startDate: 'te-start', endDate: 'te-end', hours: 'te-hours' };
+      return formError('te-error', err.message, fieldIdMap[err.field]);
     }
     formError('te-error', '');
     hideDiscardBar();
@@ -1503,7 +1508,7 @@ function init() {
     const id = t.id;
     state.pending[id] = true;
     setBusy(btn, true, '保存しています…', '保存する');
-    server('updateTask', [id, f], res => {
+    api('updateTask', [id, f]).then(/** @param {UpdateTaskResult} res */ res => {
       delete state.pending[id];
       if (res && res.success) {
         const idx = appData.tasks.findIndex(x => x.id === id);
@@ -1557,7 +1562,7 @@ function init() {
     const id = t.id;
     state.pending[id] = true;
     setBusy($('td-send'), true, '送信しています…', 'リーダーに申請を送る');
-    server('requestTaskDelete', [{ id: id, reason: reason }], res => {
+    api('requestTaskDelete', [{ id: id, reason: reason }]).then(/** @param {DeleteRequestResult} res */ res => {
       delete state.pending[id];
       if (res && res.success) {
         const task = findTask(id);
@@ -1587,7 +1592,7 @@ function init() {
     const id = t.id;
     state.pending[id] = true;
     setBusy($('td-cancel-req'), true, '取り消しています…', '申請を取り消す');
-    server('cancelTaskDelete', [id], res => {
+    api('cancelTaskDelete', [id]).then(/** @param {CancelDeleteResult} res */ res => {
       delete state.pending[id];
       if (res && res.success) {
         const task = findTask(id);
@@ -1625,8 +1630,7 @@ function init() {
       if (!fk) return;
       const cur = document.activeElement;
       if (cur && cur !== document.body) return; // 保存中に利用者が別の場所へ移っていれば何もしない
-      const el = /** @type {any} */ (Array.from(document.querySelectorAll('[data-fk]'))
-        .find(x => x.getAttribute('data-fk') === fk && !(/** @type {any} */ (x)).disabled && (/** @type {HTMLElement} */ (x)).offsetParent !== null));
+      const el = findFocusableByKey(fk, true);
       if (el) el.focus({ preventScroll: true });
     };
 
@@ -1642,7 +1646,7 @@ function init() {
       restoreFocus();
       showToast(message, { error: true });
     };
-    server('updateTaskStatus', [taskId, newStatus], res => {
+    api('updateTaskStatus', [taskId, newStatus]).then(/** @param {UpdateStatusResult} res */ res => {
       if (!res || !res.success) { revert('進捗を保存できませんでした: ' + ((res && res.error) || '不明なエラー')); return; }
       delete state.pending[taskId];
       const cur = findTask(taskId);
@@ -1694,9 +1698,16 @@ function init() {
   // モーダルの開閉（開いている間は背面を inert にし、閉じたら元の場所へ戻す）
   // ==========================================
   const modalStack = [];
-  function setBackgroundInert(on) {
+  // 最前面のモーダル以外（背面画面と下層のモーダル）に inert を付与する
+  function syncInert() {
+    const top = topModalId();
+    const hasModal = Boolean(top);
     document.querySelectorAll('.app-shell, .bottom-nav').forEach(el => {
-      if (on) el.setAttribute('inert', ''); else el.removeAttribute('inert');
+      if (hasModal) el.setAttribute('inert', ''); else el.removeAttribute('inert');
+    });
+    document.querySelectorAll('.modal').forEach(el => {
+      if (hasModal && el.id !== top) el.setAttribute('inert', '');
+      else el.removeAttribute('inert');
     });
   }
   function isModalOpen(id) { return !$(id).classList.contains('hidden'); }
@@ -1716,7 +1727,7 @@ function init() {
       modalStack.push({ id: id, opener: a, fk: a && a.getAttribute ? a.getAttribute('data-fk') : null });
       $(id).classList.remove('hidden');
       document.body.classList.add('modal-open');
-      setBackgroundInert(true);
+      syncInert();
     }
     focusModal(id);
   }
@@ -1727,8 +1738,8 @@ function init() {
     const entry = idx !== -1 ? modalStack.splice(idx, 1)[0] : null;
     if (modalStack.length === 0) {
       document.body.classList.remove('modal-open');
-      setBackgroundInert(false);
     }
+    syncInert();
     if (id === 'task-modal') {
       hideDiscardBar();
       state.taskId = ''; state.taskMode = 'view'; state.taskSnapshot = null;
@@ -1738,13 +1749,7 @@ function init() {
 
     /** @type {any} */
     let target = entry.opener && document.contains(entry.opener) && entry.opener.offsetParent !== null ? entry.opener : null;
-    if (!target && entry.fk) {
-      const candidates = document.querySelectorAll('[data-fk]');
-      for (let i = 0; i < candidates.length; i++) {
-        const c = /** @type {HTMLElement} */ (candidates[i]);
-        if (c.getAttribute('data-fk') === entry.fk && c.offsetParent !== null) { target = c; break; }
-      }
-    }
+    if (!target && entry.fk) target = findFocusableByKey(entry.fk);
     if (!target && modalStack.length) target = $(topModalId()).querySelector('.modal-panel');
     if (target && target.focus) target.focus({ preventScroll: true });
   }
@@ -1796,7 +1801,7 @@ function init() {
     'sec-all': el => expandAllSections(attr(el, 'data-open') === '1'),
     'sec-filter': el => { state.secFilter = attr(el, 'data-group') || 'ALL'; keepFocus(renderSectionsView); },
     'jump-section': el => jumpToGroupSection(attr(el, 'data-group'), attr(el, 'data-section')),
-    'dismiss-who-tip': () => { state.whoTipDismissed = true; store.set('dismissWhoTip', '1'); renderHome(); },
+    'dismiss-who-tip': () => { state.whoTipDismissed = true; store.set(PREF_KEYS.dismissWhoTip, '1'); renderHome(); },
     'close-modal': el => {
       const id = attr(el, 'data-modal');
       if (id === 'task-modal' && state.taskMode !== 'view') requestLeaveTaskForm(() => closeModal('task-modal'));
@@ -1833,10 +1838,7 @@ function init() {
     }
 
     const link = target.closest('a');
-    if (link) {
-      if (link.classList.contains('skip-link')) { e.preventDefault(); $('main').focus(); return; }
-      if (link.getAttribute('href') === '#') { e.preventDefault(); return; } // URLがまだ分からないリンク
-    }
+    if (link && link.classList.contains('skip-link')) { e.preventDefault(); $('main').focus(); return; }
 
     const el = /** @type {any} */ (target.closest('[data-action]'));
     if (!el || el.disabled) return;
@@ -1868,11 +1870,11 @@ function init() {
     } else if (kind === 'who') {
       state.who = el.value !== 'ALL' && knownMembers().indexOf(el.value) !== -1 ? el.value : 'ALL';
       whoChosen = true;
-      store.set('dayTasksWho', state.who);
+      store.set(PREF_KEYS.who, state.who);
       renderAll();
     } else if (kind === 'hide-done') {
       state.hideDone = !!el.checked;
-      store.set('ganttHideDone', state.hideDone ? '1' : '0');
+      store.set(PREF_KEYS.ganttHideDone, state.hideDone ? '1' : '0');
       dirtyTabs.annual = true;
       dirtyTabs.monthly = true;
       keepFocus(() => {

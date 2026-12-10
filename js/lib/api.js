@@ -105,6 +105,10 @@ export async function api(action, args) {
     }
     throw new Error((body && body.error) || 'もう一度ログインしてください');
   }
-  if (!body || !body.ok) throw new Error((body && body.error) || '通信エラーが起きました');
+  if (!body || !body.ok) {
+    const err = /** @type {Error & { code?: string }} */ (new Error((body && body.error) || '通信エラーが起きました'));
+    if (body && typeof body.code === 'string') err.code = body.code;
+    throw err;
+  }
   return body.data;
 }

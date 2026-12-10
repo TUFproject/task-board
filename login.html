@@ -83,7 +83,7 @@
   <main class="card">
     <div class="brand">工程・タスク管理</div>
     <h1 class="title">ログイン</h1>
-    <p class="lead">担当者マスタに登録されている学校のメールアドレスと名前を入力してください。</p>
+    <p class="lead">担当者マスタに登録されている学校のメールアドレスと苗字を入力してください。</p>
 
     <form id="login-form" class="form" method="post" autocomplete="off" novalidate>
       <div class="field">
@@ -93,10 +93,10 @@
       </div>
 
       <div class="field">
-        <label class="label" for="login-name">名前</label>
+        <label class="label" for="login-name">苗字</label>
         <input type="text" id="login-name" class="input" required maxlength="50"
                autocomplete="off" aria-describedby="login-name-hint" placeholder="例: 小鳥遊">
-        <p id="login-name-hint" class="hint">担当者マスタに登録されている名前（例: 小鳥遊）</p>
+        <p id="login-name-hint" class="hint">漢字の苗字のみ入力してください（例: 小鳥遊）</p>
       </div>
 
       <p id="login-error" class="form-error" role="alert"></p>

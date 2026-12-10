@@ -54,7 +54,7 @@ function init() {
       return;
     }
     if (!name) {
-      showError('名前を入力してください', nameEl);
+      showError('苗字を入力してください', nameEl);
       nameEl.focus();
       return;
     }

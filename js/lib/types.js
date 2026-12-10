@@ -49,6 +49,7 @@
  * @property {string} leaderNotice
  * @property {Partial<Limits>} [limits]
  * @property {string} me
+ * @property {boolean} readOnly
  */
 
 /**
@@ -59,6 +60,7 @@
  * @property {EntryTaskSummary[]} tasks
  * @property {Partial<Limits>} [limits]
  * @property {string} me
+ * @property {boolean} readOnly
  */
 
 /**

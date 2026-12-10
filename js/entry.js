@@ -35,6 +35,26 @@ function init() {
     });
   }
 
+  let currentUserName = '';
+
+  function showReadOnlyMode() {
+    formReady = false;
+    pendingTask = null;
+    document.getElementById('task-entry-form').classList.add('hidden');
+    const pageTitle = document.getElementById('entry-page-title');
+    const pageLead = document.getElementById('entry-page-lead');
+    if (pageTitle) pageTitle.classList.add('hidden');
+    if (pageLead) pageLead.classList.add('hidden');
+    const userEl = document.getElementById('auth-user');
+    if (userEl && currentUserName) userEl.textContent = currentUserName + '（閲覧専用）';
+    const roBox = document.getElementById('readonly-box');
+    if (roBox) {
+      roBox.classList.remove('hidden');
+      const heading = document.getElementById('readonly-title');
+      if (heading) heading.focus({ preventScroll: true });
+    }
+  }
+
   /** @param {EntryFormData} data */
   function onFormDataLoaded(data) {
     data = data || /** @type {EntryFormData} */ ({});
@@ -56,14 +76,20 @@ function init() {
     }
 
     const me = String(data.me || '').trim();
+    const ro = Boolean(data.readOnly);
+    currentUserName = me;
     const userEl = document.getElementById('auth-user');
     const logoutBtn = document.getElementById('logout-btn');
     if (userEl) {
-      userEl.textContent = me;
-      userEl.setAttribute('aria-label', me ? 'ログイン中: ' + me : '');
+      userEl.textContent = me ? me + (ro ? '（閲覧専用）' : '') : '';
       userEl.classList.toggle('hidden', !me);
     }
     if (logoutBtn) logoutBtn.classList.toggle('hidden', !me);
+
+    if (ro) {
+      showReadOnlyMode();
+      return;
+    }
 
     renderGroupCheckboxes();
     renderMemberCheckboxes();
@@ -528,6 +554,10 @@ function init() {
       }
     }, err => {
       done();
+      if (err && err.code === 'forbidden') {
+        showReadOnlyMode();
+        return;
+      }
       showFormError('通信エラーのため登録できませんでした。もう一度お試しください（' + (err && err.message ? err.message : err) + '）');
     });
   }

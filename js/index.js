@@ -40,8 +40,9 @@ function init() {
 
   /** @returns {ProjectData} */
   function emptyData() {
-    return { tasks: [], skippedRows: 0, members: [], masterMembers: [], groups: {}, groupSections: {}, leaders: [], leaderNotice: '', me: '' };
+    return { tasks: [], skippedRows: 0, members: [], masterMembers: [], groups: {}, groupSections: {}, leaders: [], leaderNotice: '', me: '', readOnly: false };
   }
+  const isReadOnly = () => Boolean(appData.readOnly);
 
   // この端末のブラウザにだけ保存する設定（使えない環境では既定値で動く）
   const store = {
@@ -244,18 +245,30 @@ function init() {
       if (typeof p === 'object' && p.status) t.status = p.status;
     });
     state.pending = nextPending;
-    // この端末で一度も選んでいなければ、ログインした人を初期選択にする
-    if (!whoChosen && d.me && knownMembers().indexOf(d.me) !== -1) {
+    const ro = isReadOnly();
+    // 閲覧専用に切り替わった場合、開いている編集・削除フォームは詳細表示へ戻す
+    const exitedWriteMode = ro && state.taskMode !== 'view';
+    if (exitedWriteMode) {
+      state.taskMode = 'view';
+      state.taskSnapshot = null;
+      hideDiscardBar();
+    }
+    // この端末で一度も選んでいなければ、一般メンバーは自分自身を初期選択にする（閲覧専用は同姓部員がいても「全員」のまま）
+    if (!ro && !whoChosen && d.me && knownMembers().indexOf(d.me) !== -1) {
       state.who = d.me;
     } else if (state.who !== 'ALL' && knownMembers().indexOf(state.who) === -1) {
       state.who = 'ALL';
     }
 
     const me = String(d.me || '').trim();
+    document.querySelectorAll('.js-entry-link, .js-write-only').forEach(el => el.classList.toggle('hidden', ro));
+    document.querySelectorAll('.js-readonly-only').forEach(el => el.classList.toggle('hidden', !ro));
     document.querySelectorAll('.js-auth-box').forEach(el => el.classList.toggle('hidden', !me));
-    document.querySelectorAll('.js-auth-user').forEach(el => { el.textContent = me ? 'ログイン中: ' + me : ''; });
+    document.querySelectorAll('.js-auth-user').forEach(el => {
+      el.textContent = me ? 'ログイン中: ' + me + (ro ? '（閲覧専用）' : '') : '';
+    });
     document.querySelectorAll('.js-auth-user-short').forEach(el => {
-      el.textContent = me;
+      el.textContent = me ? me + (ro ? '（閲覧）' : '') : '';
       el.classList.toggle('hidden', !me);
     });
     document.querySelectorAll('.js-logout-mobile').forEach(el => el.classList.toggle('hidden', !me));
@@ -267,6 +280,7 @@ function init() {
     $('load-error').classList.add('hidden');
     $('content').classList.remove('hidden');
     renderAll();
+    if (exitedWriteMode && isModalOpen('task-modal')) focusModal('task-modal');
   }
 
   // ==========================================
@@ -359,8 +373,11 @@ function init() {
   /** @param {Task} t @param {string} ctx @param {string} [selectId] */
   function statusSelectHtml(t, ctx, selectId = '') {
     const del = t.status === ST_DEL;
-    const disabled = del || !t.id || !!state.pending[t.id];
     const cur = STATUSES.indexOf(t.status) !== -1 ? t.status : STATUSES[0];
+    if (isReadOnly()) {
+      return `<span class="status-readonly">${esc(del ? ST_DEL : cur)}</span>`;
+    }
+    const disabled = del || !t.id || !!state.pending[t.id];
     let opts = STATUSES.map(s => `<option value="${s}"${!del && cur === s ? ' selected' : ''}>${s}</option>`).join('');
     if (del) opts += `<option value="${ST_DEL}" selected>${ST_DEL}</option>`;
     const why = del ? ' title="削除申請中は変更できません"' : (!t.id ? ' title="タスクIDが無いため変更できません"' : '');
@@ -421,8 +438,8 @@ function init() {
     if (appData.tasks.length === 0) {
       out += `<div class="empty-box">
         <p style="font-weight: 600;">タスクがまだ登録されていません</p>
-        <p>最初のタスクを登録すると、ここに今日進める作業が表示されます。</p>
-        <a href="${esc(entryUrl())}" class="btn btn-primary">タスクを登録</a>
+        <p>${isReadOnly() ? 'タスクが登録されると、ここに今日進める作業が表示されます。' : '最初のタスクを登録すると、ここに今日進める作業が表示されます。'}</p>
+        ${isReadOnly() ? '' : `<a href="${esc(entryUrl())}" class="btn btn-primary">タスクを登録</a>`}
       </div>`;
       $('home-body').innerHTML = out;
       return;
@@ -451,7 +468,7 @@ function init() {
       <span>期間中<b>${g.active.length}</b>件</span>
       <span>${SOON_DAYS}日以内に開始<b>${g.upcoming.length}</b>件</span>
     </p>`;
-    if (state.who === 'ALL' && knownMembers().length > 0 && !state.whoTipDismissed) {
+    if (state.who === 'ALL' && !isReadOnly() && knownMembers().length > 0 && !state.whoTipDismissed) {
       out += `<div class="notice notice-row">
         <span>「表示する人」で自分の名前を選ぶと、次回からも自分の作業だけが表示されます。</span>
         <button type="button" class="notice-close" data-action="dismiss-who-tip" aria-label="この案内を閉じる">
@@ -806,7 +823,7 @@ function init() {
     const subParts = [showSection ? t.section : '', t.category || '全般'].filter(Boolean).map(esc).join(' · ');
     const noteHtml = t.note ? `<div class="note truncate" title="${esc(t.note)}">${esc(t.note)}</div>` : '';
     const detailBtn = t.id
-      ? `<button type="button" class="btn btn-ghost btn-sm" data-action="task" data-id="${esc(t.id)}" data-fk="dt-${ctx}-${esc(t.id)}" aria-label="「${esc(t.name)}」の詳細・編集">
+      ? `<button type="button" class="btn btn-ghost btn-sm" data-action="task" data-id="${esc(t.id)}" data-fk="dt-${ctx}-${esc(t.id)}" aria-label="「${esc(t.name)}」の${isReadOnly() ? '詳細' : '詳細・編集'}">
            詳細
            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
          </button>`
@@ -957,7 +974,7 @@ function init() {
             body = sum.total === 0
               ? `<div class="sec-note">
                    <span>「${esc(sec)}」のタスクはまだ登録されていません。</span>
-                   <a href="${esc(url)}" class="btn btn-outline">このセクションのタスクを登録</a>
+                   ${isReadOnly() ? '' : `<a href="${esc(url)}" class="btn btn-outline">このセクションのタスクを登録</a>`}
                  </div>`
               : taskTableHtml(tasks, false, 'sec');
           }
@@ -975,10 +992,10 @@ function init() {
                   <span class="sec-count">完了 ${sum.done}/${sum.total}${sum.hours > 0 ? ` · ${sum.hours}h` : ''}</span>
                   ${stackedBar(sum, 'sec-bar')}
                   <span class="sec-rate">${sum.total > 0 ? sum.rate + '%' : '—'}</span>
-                  <a href="${esc(url)}" class="btn btn-ghost sec-add" aria-label="「${esc(sec)}」にタスクを追加">
+                  ${isReadOnly() ? '' : `<a href="${esc(url)}" class="btn btn-ghost sec-add" aria-label="「${esc(sec)}」にタスクを追加">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
                     <span class="pc-only">追加</span>
-                  </a>
+                  </a>`}
                 </div>
               </div>
               ${body}
@@ -1220,6 +1237,7 @@ function init() {
 
   function setTaskMode(mode) {
     if (!findTask(state.taskId)) return;
+    if (isReadOnly() && mode !== 'view') return;
     state.taskMode = mode;
     renderTaskModal();
     focusModal('task-modal');
@@ -1302,12 +1320,14 @@ function init() {
       label.textContent = 'タスクの詳細';
       title.innerHTML = `${esc(t.name)}<span class="tags">${taskTags(t)}</span>`;
       body.innerHTML = taskViewHtml(t);
-      foot.innerHTML = del
-        ? `<button type="button" class="btn btn-outline left" id="td-cancel-req" data-action="delete-cancel" data-fk="td-cancel">申請を取り消す</button>
-           <button type="button" class="btn btn-outline" data-action="close-modal" data-modal="task-modal" data-fk="td-close">閉じる</button>`
-        : `<button type="button" class="btn btn-ghost btn-danger-text left" data-action="task-mode" data-mode="delete" data-fk="td-del">削除を申請</button>
-           <button type="button" class="btn btn-outline" data-action="close-modal" data-modal="task-modal" data-fk="td-close">閉じる</button>
-           <button type="button" class="btn btn-primary" data-action="task-mode" data-mode="edit" data-fk="td-edit">編集</button>`;
+      foot.innerHTML = isReadOnly()
+        ? `<button type="button" class="btn btn-outline" data-action="close-modal" data-modal="task-modal" data-fk="td-close">閉じる</button>`
+        : (del
+          ? `<button type="button" class="btn btn-outline left" id="td-cancel-req" data-action="delete-cancel" data-fk="td-cancel">申請を取り消す</button>
+             <button type="button" class="btn btn-outline" data-action="close-modal" data-modal="task-modal" data-fk="td-close">閉じる</button>`
+          : `<button type="button" class="btn btn-ghost btn-danger-text left" data-action="task-mode" data-mode="delete" data-fk="td-del">削除を申請</button>
+             <button type="button" class="btn btn-outline" data-action="close-modal" data-modal="task-modal" data-fk="td-close">閉じる</button>
+             <button type="button" class="btn btn-primary" data-action="task-mode" data-mode="edit" data-fk="td-edit">編集</button>`);
     }
   }
 
@@ -1337,12 +1357,12 @@ function init() {
         <dt>備考</dt><dd class="note">${t.note ? esc(t.note) : dash}</dd>
       </dl>
       <div class="td-status">
-        <label for="td-status-select">進捗</label>
+        ${isReadOnly() ? '<span>進捗</span>' : '<label for="td-status-select">進捗</label>'}
         <span class="swatch st-${key}" title="${STATUS_LABEL[key]}"></span>
         ${statusSelectHtml(t, 'td', 'td-status-select')}
-        <span class="saved-hint">選ぶとすぐ保存されます</span>
+        ${isReadOnly() ? '' : '<span class="saved-hint">選ぶとすぐ保存されます</span>'}
       </div>
-      ${t.status === ST_DEL ? '<p class="td-pending">このタスクは削除申請中です。リーダーが承認すると削除されます。編集や進捗の変更をするには、先に申請を取り消してください。</p>' : ''}`;
+      ${t.status === ST_DEL ? `<p class="td-pending">このタスクは削除申請中です。リーダーが承認すると削除されます。${isReadOnly() ? '' : '編集や進捗の変更をするには、先に申請を取り消してください。'}</p>` : ''}`;
   }
 
   function taskEditHtml(t) {
@@ -1478,7 +1498,20 @@ function init() {
     btn.textContent = busy ? busyText : normalText;
   }
 
+  /**
+   * 権限が途中で閲覧専用に変わった場合（code: 'forbidden'）は通信エラー扱いにせず、画面を閲覧専用へ同期する
+   * @param {any} err
+   * @returns {boolean}
+   */
+  function handleForbiddenError(err) {
+    if (!err || err.code !== 'forbidden') return false;
+    showToast(errText(err), { error: true });
+    fetchData(false);
+    return true;
+  }
+
   function saveTaskEdit() {
+    if (isReadOnly()) return;
     const t = findTask(state.taskId);
     if (!t || state.pending[t.id]) return;
     const typeEl = /** @type {HTMLInputElement | null} */ (document.querySelector('#task-modal input[name="te-type"]:checked'));
@@ -1524,6 +1557,7 @@ function init() {
     }, err => {
       delete state.pending[id];
       setBusy($('te-save'), false, '', '保存する');
+      if (handleForbiddenError(err)) return;
       formError('te-error', '通信エラー: ' + errText(err));
     });
   }
@@ -1552,6 +1586,7 @@ function init() {
   }
 
   function sendDeleteRequest() {
+    if (isReadOnly()) return;
     const t = findTask(state.taskId);
     if (!t || state.pending[t.id]) return;
     const reason = $('td-reason').value.trim();
@@ -1582,11 +1617,13 @@ function init() {
     }, err => {
       delete state.pending[id];
       setBusy($('td-send'), false, '', 'リーダーに申請を送る');
+      if (handleForbiddenError(err)) return;
       formError('td-error', '通信エラー: ' + errText(err));
     });
   }
 
   function cancelDeleteRequest() {
+    if (isReadOnly()) return;
     const t = findTask(state.taskId);
     if (!t || t.status !== ST_DEL || state.pending[t.id]) return;
     const id = t.id;
@@ -1609,6 +1646,7 @@ function init() {
     }, err => {
       delete state.pending[id];
       setBusy($('td-cancel-req'), false, '', '申請を取り消す');
+      if (handleForbiddenError(err)) return;
       showToast('通信エラー: ' + errText(err), { error: true });
     });
   }
@@ -1617,6 +1655,7 @@ function init() {
   // 進捗の変更（選ぶとすぐ保存。画面は先に切り替え、失敗したら元に戻す）
   // ==========================================
   function changeStatus(taskId, newStatus, isUndo) {
+    if (isReadOnly()) return;
     const task = findTask(taskId);
     if (!task || state.pending[taskId] || STATUSES.indexOf(newStatus) === -1) { renderAll(); return; }
     const prev = task.status;
@@ -1661,7 +1700,14 @@ function init() {
           ? { actionLabel: '元に戻す', onAction: () => changeStatus(taskId, prev, true) }
           : undefined);
       }
-    }, err => revert('通信エラーのため進捗を保存できませんでした: ' + errText(err)));
+    }, err => {
+      if (err && err.code === 'forbidden') {
+        revert(errText(err));
+        fetchData(false);
+        return;
+      }
+      revert('通信エラーのため進捗を保存できませんでした: ' + errText(err));
+    });
   }
 
   // ==========================================

@@ -6,6 +6,10 @@ import {
   sortGroupsByGrade, searchKey, tokensOf, isAllMembersSelected,
   DEFAULT_LIMITS, validateTaskFields
 } from './lib/domain.js';
+import {
+  isRegisteredRow, resolveTargetMembers, aggregateSlot,
+  rankCandidateSlots, computeDiff, formatUpdatedAge
+} from './lib/timetable.js';
 
 /** @typedef {import('./lib/types.js').ProjectData} ProjectData */
 /** @typedef {import('./lib/types.js').Task} Task */
@@ -14,6 +18,10 @@ import {
 /** @typedef {import('./lib/types.js').UpdateStatusResult} UpdateStatusResult */
 /** @typedef {import('./lib/types.js').DeleteRequestResult} DeleteRequestResult */
 /** @typedef {import('./lib/types.js').CancelDeleteResult} CancelDeleteResult */
+/** @typedef {import('./lib/types.js').TimetableData} TimetableData */
+/** @typedef {import('./lib/types.js').TimetableValue} TimetableValue */
+/** @typedef {import('./lib/types.js').GetTimetableResult} GetTimetableResult */
+/** @typedef {import('./lib/types.js').SaveTimetableResult} SaveTimetableResult */
 
 if (auth.get()) {
   init();
@@ -33,8 +41,9 @@ function init() {
   const ST_DEL = '削除依頼中';
   const TYPE_MUST = 'しなければいけないこと';
   const TYPE_WANT = 'したいこと';
-  const TABS = ['home', 'annual', 'monthly', 'sections', 'members'];
+  const TABS = ['home', 'annual', 'monthly', 'sections', 'members', 'timetable'];
   const SOON_DAYS = 7; // 「今日の作業」で「もうすぐ」として扱う日数
+  const TT_TTL_MS = 5 * 60 * 1000; // 空きコマタブの裏再取得間隔（5分）
   /** @type {Limits} */
   let LIMITS = Object.assign({}, DEFAULT_LIMITS);
 
@@ -71,8 +80,27 @@ function init() {
     taskId: '', taskMode: 'view',                  // タスクモーダル（view / edit / delete）
     taskSnapshot: null,                            // 入力途中の離脱確認に使う初期値
     discardNext: null,                             // 破棄確認後に実行する遷移
+    discardModal: '',                              // 破棄確認バーを表示中のモーダルID
     whoTipDismissed: store.get(PREF_KEYS.dismissWhoTip, '0') === '1',
-    pending: {}                                    // 保存中のタスクID
+    pending: {},                                   // 保存中のタスクID
+    tt: {                                          // 空きコマ（時間割）の独立状態
+      loaded: false, busy: false, stale: false, error: '', fetchedAt: 0, seq: 0,
+      /** @type {TimetableData | null} */
+      data: null,
+      group: 'ALL',
+      /** @type {string[]} */
+      selectedMembers: [],
+      includeMaybe: false,
+      selectedSlot: '',
+      saving: false,
+      touching: false,
+      /** @type {Record<string, TimetableValue> | null} */
+      draft: null,
+      /** @type {Record<string, TimetableValue> | null} */
+      baseCells: null,
+      /** @type {TimetableValue} */
+      brush: 'Y'
+    }
   };
 
   // ==========================================
@@ -316,7 +344,7 @@ function init() {
   }
 
   // 非表示タブの描画を切り替え時まで遅らせ、進捗更新や絞り込み時の描画負荷を抑える
-  const dirtyTabs = { home: true, annual: true, monthly: true, sections: true, members: true };
+  const dirtyTabs = Object.fromEntries(TABS.map(k => [k, true]));
 
   function renderTab(tab) {
     dirtyTabs[tab] = false;
@@ -325,6 +353,7 @@ function init() {
     else if (tab === 'monthly') renderMonthlyGantt();
     else if (tab === 'sections') renderSectionsView();
     else if (tab === 'members') renderMembersView();
+    else if (tab === 'timetable') renderTimetable();
   }
 
   function renderAll() {
@@ -1181,6 +1210,495 @@ function init() {
   }
 
   // ==========================================
+  // ⑤ 空きコマ（時間割）
+  // ==========================================
+  const TT_ICON_Y = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><circle cx="12" cy="12" r="7.5"/></svg>';
+  const TT_ICON_M = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round" aria-hidden="true"><path d="M12 5L20 19H4z"/></svg>';
+  const TT_ICON_N = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+  const TT_VALUE_LABEL = { Y: '空き', M: '調整可', N: '不可', '': '未入力' };
+  /** @param {TimetableValue} v */
+  const ttIcon = v => (v === 'Y' ? TT_ICON_Y : v === 'M' ? TT_ICON_M : v === 'N' ? TT_ICON_N : '<span aria-hidden="true">—</span>');
+
+  /** @param {{ background?: boolean, userRefresh?: boolean }} [opts] */
+  function fetchTimetable(opts) {
+    opts = opts || {};
+    const tt = state.tt;
+    if (tt.busy && !opts.userRefresh) return;
+    const reqSeq = ++tt.seq;
+    tt.busy = true;
+    tt.error = '';
+    if (!opts.background && !tt.loaded && state.tab === 'timetable') renderTimetable();
+
+    api('getTimetable', []).then(/** @param {GetTimetableResult} res */ res => {
+      if (reqSeq !== tt.seq) return; // 古い応答・保存開始前の裏取得は破棄
+      tt.busy = false;
+      if (res && res.success && res.data) {
+        applyTimetableData(res.data);
+      } else {
+        const msg = (res && res.error) || '空きコマを読み込めませんでした';
+        if (!tt.loaded) {
+          tt.error = msg;
+          if (state.tab === 'timetable') renderTimetable();
+        } else if (opts.userRefresh) {
+          showToast('空きコマを更新できませんでした: ' + msg, { error: true });
+        }
+      }
+    }, err => {
+      if (reqSeq !== tt.seq) return;
+      tt.busy = false;
+      const msg = errText(err);
+      if (!tt.loaded) {
+        tt.error = '通信エラー: ' + msg;
+        if (state.tab === 'timetable') renderTimetable();
+      } else if (opts.userRefresh) {
+        showToast('空きコマを更新できませんでした: ' + msg, { error: true });
+      }
+    });
+  }
+
+  /** @param {TimetableData} data */
+  function applyTimetableData(data) {
+    const tt = state.tt;
+    tt.data = data;
+    tt.loaded = true;
+    tt.stale = false;
+    tt.error = '';
+    tt.fetchedAt = Date.now();
+    if (tt.group !== 'ALL' && !Object.prototype.hasOwnProperty.call(data.groups || {}, tt.group)) {
+      tt.group = 'ALL';
+    }
+    const memberSet = new Set(data.members || []);
+    tt.selectedMembers = tt.selectedMembers.filter(m => memberSet.has(m));
+    if (tt.selectedSlot && !(data.slots || []).some(s => s.key === tt.selectedSlot)) {
+      tt.selectedSlot = '';
+    }
+    // 閲覧専用や編集不可に切り替わったら編集モーダルを閉じる（編集中下書き自体は通常更新では壊さない）
+    if ((!data.canEdit || data.readOnly) && isModalOpen('timetable-modal')) {
+      tt.draft = null;
+      tt.baseCells = null;
+      closeModal('timetable-modal');
+    }
+    if (state.tab === 'timetable') keepFocus(renderTimetable);
+  }
+
+  function renderTimetable() {
+    const box = $('timetable-body');
+    if (!box) return;
+    const tt = state.tt;
+
+    if (tt.error && !tt.data) {
+      box.innerHTML = `
+        <div class="tt-err-box" role="alert">
+          <p>${esc(tt.error)}</p>
+          <button type="button" class="btn btn-primary" data-action="tt-retry">もう一度読み込む</button>
+        </div>`;
+      return;
+    }
+    if (!tt.data) {
+      box.innerHTML = '<div class="loading" role="status"><div class="spinner" aria-hidden="true"></div><p>空きコマを読み込んでいます…</p></div>';
+      return;
+    }
+
+    const data = tt.data;
+    const slots = data.slots || [];
+    const members = data.members || [];
+    const targetMembers = resolveTargetMembers(data, tt.group, tt.selectedMembers);
+    const groupNames = sortGroupsByGrade(Object.keys(data.groups || {}).filter(g => (data.groups[g] || []).length > 0));
+
+    // 1. 自分の状態バー（閲覧専用には出さない。同姓部員重複など編集不可理由がある場合は案内を出す）
+    let myBarHtml = '';
+    if (!data.readOnly) {
+      if (data.canEdit && data.me) {
+        const myRow = Object.prototype.hasOwnProperty.call(data.rows, data.me) ? data.rows[data.me] : null;
+        const registered = isRegisteredRow(myRow, slots);
+        const age = registered ? formatUpdatedAge(myRow && myRow.updatedAt) : null;
+        const statusText = registered
+          ? `最終更新 ${esc(age.text)}${age.stale ? ' <span class="tt-badge-stale">古い</span>' : ''}`
+          : '未登録';
+        myBarHtml = `
+          <div class="tt-my-bar">
+            <div class="tt-my-info">
+              <span><b>${esc(data.me)}</b> さん：${statusText}</span>
+            </div>
+            <div class="tt-my-actions">
+              ${registered ? `<button type="button" id="tt-touch-btn" class="btn btn-outline btn-sm" data-action="tt-touch" data-fk="tt-touch"${tt.touching ? ' disabled' : ''}>${tt.touching ? '更新中…' : '変更なし・確認済み'}</button>` : ''}
+              <button type="button" class="btn btn-primary btn-sm" data-action="tt-edit" data-fk="tt-edit">${registered ? '自分の空きコマを編集' : '自分の空きコマを登録'}</button>
+            </div>
+          </div>`;
+      } else if (data.editDisabledReason) {
+        myBarHtml = `<p class="notice">${esc(data.editDisabledReason)}</p>`;
+      }
+    }
+
+    // 2. 絞り込みコントロール（グループ＋個別メンバーの和集合＋△含めるチェック）
+    const groupChipsHtml = [
+      `<button type="button" class="chip${tt.group === 'ALL' ? ' is-on' : ''}" data-action="tt-group" data-group="ALL" data-fk="ttg-ALL">全員（${members.length}名）</button>`
+    ].concat(groupNames.map(g =>
+      `<button type="button" class="chip${tt.group === g ? ' is-on' : ''}" data-action="tt-group" data-group="${esc(g)}" data-fk="ttg-${esc(g)}">${esc(g)}（${(data.groups[g] || []).length}名）</button>`
+    )).join('');
+
+    const memberPickerHtml = members.length > 0 ? `
+      <details class="tt-member-picker"${tt.selectedMembers.length > 0 ? ' open' : ''}>
+        <summary>
+          <span>個別メンバーを追加して絞り込む${tt.selectedMembers.length > 0 ? `（${tt.selectedMembers.length}名選択中）` : ''}</span>
+          ${tt.selectedMembers.length > 0 ? '<span style="font-size:12px;color:var(--text-sub);">グループと合わせた全員を集計</span>' : ''}
+        </summary>
+        <div class="tt-member-chips">
+          ${members.map(m => {
+            const on = tt.selectedMembers.indexOf(m) !== -1;
+            return `<button type="button" class="chip${on ? ' is-on' : ''}" aria-pressed="${on ? 'true' : 'false'}" data-action="tt-pick-member" data-member="${esc(m)}" data-fk="ttm-${esc(m)}">${esc(m)}</button>`;
+          }).join('')}
+          ${tt.selectedMembers.length > 0 ? '<button type="button" class="btn btn-ghost btn-sm" data-action="tt-clear-members" data-fk="ttm-clear">個別選択を解除</button>' : ''}
+        </div>
+      </details>` : '';
+
+    // 3. おすすめ候補コマ（上位5件）
+    const cands = rankCandidateSlots(data, targetMembers, tt.includeMaybe, 5);
+    const candsHtml = targetMembers.length > 0 ? `
+      <div class="tt-cands">
+        <div class="tt-cands-head">
+          <span class="tt-cands-title">おすすめ候補コマ（対象 ${targetMembers.length}名）</span>
+          <span class="tt-cands-sub">押すとメンバー内訳を表示します</span>
+        </div>
+        ${cands.length > 0
+          ? `<div class="tt-cand-list">${cands.map(c => {
+              const sel = tt.selectedSlot === c.slot.key;
+              const missText = c.missing.length === 0
+                ? '全員空き'
+                : (c.missing.length <= 2 ? `欠：${c.missing.join('・')}` : `欠：${c.missing[0]} ほか${c.missing.length - 1}名`);
+              return `<button type="button" class="tt-cand-btn num${c.agg.allFree ? ' is-all' : ''}${sel ? ' is-sel' : ''}" data-action="tt-slot" data-slot="${esc(c.slot.key)}" data-fk="ttc-${esc(c.slot.key)}" aria-pressed="${sel ? 'true' : 'false'}">
+                <b>${esc(c.slot.label)}</b>
+                <span>${c.agg.avail}/${c.agg.total}</span>
+                <span class="tt-cand-miss">（${esc(missText)}）</span>
+              </button>`;
+            }).join('')}</div>`
+          : '<p class="tt-cands-sub">まだ「空き」と登録されているコマがありません。</p>'}
+      </div>` : '';
+
+    // 4. 集計テーブル（平日5列×6行＋土日2列×2行）
+    const slotByKey = {};
+    slots.forEach(s => { slotByKey[s.key] = s; });
+    const renderCellBtn = slot => {
+      if (!slot) return '';
+      const agg = aggregateSlot(data, slot.key, targetMembers, tt.includeMaybe);
+      const sel = tt.selectedSlot === slot.key;
+      const aria = `${slot.day}曜 ${slot.period}：空き${agg.free.length}人、調整可${agg.maybe.length}人、不可${agg.busy.length}人、不明${agg.unknown.length}人（全${agg.total}人中）`;
+      let subHtml = '';
+      if (agg.allFree) {
+        subHtml = '<span class="tt-cell-all-badge">全員</span>';
+      } else if (agg.maybe.length > 0) {
+        subHtml = `<span class="tt-cell-sub">${tt.includeMaybe ? '内△' : '△'}${agg.maybe.length}</span>`;
+      }
+      return `<button type="button" class="tt-cell tt-lv-${agg.level} num${sel ? ' is-sel' : ''}" data-action="tt-slot" data-slot="${esc(slot.key)}" data-fk="tts-${esc(slot.key)}" aria-pressed="${sel ? 'true' : 'false'}" aria-label="${esc(aria)}">
+        <span class="tt-cell-main">${agg.avail}<span class="tt-cell-den">/${agg.total}</span></span>
+        ${subHtml}
+      </button>`;
+    };
+
+    const wdSlots = slots.filter(s => s.group === 'weekday');
+    const wdDays = Array.from(new Set(wdSlots.map(s => s.day)));
+    const wdPeriods = Array.from(new Set(wdSlots.map(s => s.period)));
+    const wdMap = {};
+    wdSlots.forEach(s => { wdMap[s.day + '|' + s.period] = s; });
+
+    const wkSlots = slots.filter(s => s.group === 'weekend');
+    const wkDays = Array.from(new Set(wkSlots.map(s => s.day)));
+    const wkPeriods = Array.from(new Set(wkSlots.map(s => s.period)));
+    const wkMap = {};
+    wkSlots.forEach(s => { wkMap[s.day + '|' + s.period] = s; });
+
+    const weekdayTableHtml = `
+      <div>
+        <div class="tt-grid-caption">平日（月〜金）</div>
+        <table class="tt-table">
+          <thead>
+            <tr><th scope="col"><span class="sr-only">時限</span></th>${wdDays.map(d => `<th scope="col">${esc(d)}</th>`).join('')}</tr>
+          </thead>
+          <tbody>
+            ${wdPeriods.map(p => `<tr><th scope="row">${esc(p)}</th>${wdDays.map(d => `<td>${renderCellBtn(wdMap[d + '|' + p])}</td>`).join('')}</tr>`).join('')}
+          </tbody>
+        </table>
+      </div>`;
+
+    const weekendTableHtml = `
+      <div>
+        <div class="tt-grid-caption">土日（大枠）</div>
+        <table class="tt-table tt-table-wknd">
+          <thead>
+            <tr><th scope="col"><span class="sr-only">時間帯</span></th>${wkDays.map(d => `<th scope="col">${esc(d)}</th>`).join('')}</tr>
+          </thead>
+          <tbody>
+            ${wkPeriods.map(p => `<tr><th scope="row">${esc(p)}</th>${wkDays.map(d => `<td>${renderCellBtn(wkMap[d + '|' + p])}</td>`).join('')}</tr>`).join('')}
+          </tbody>
+        </table>
+      </div>`;
+
+    // 5. 選択コマの詳細パネル（aria-live="polite"）
+    let detailHtml = '<p class="tt-detail-names is-empty">上のコマを押すと、空き・調整可・不可・不明のメンバー一覧が表示されます。</p>';
+    if (tt.selectedSlot && own_(slotByKey, tt.selectedSlot)) {
+      const slot = slotByKey[tt.selectedSlot];
+      const agg = aggregateSlot(data, slot.key, targetMembers, tt.includeMaybe);
+      const groupBlock = (icon, title, list) => `
+        <div class="tt-detail-group">
+          <h3>${icon}<span>${esc(title)}（${list.length}名）</span></h3>
+          <div class="tt-detail-names${list.length ? '' : ' is-empty'}">${list.length ? esc(list.join('、')) : 'なし'}</div>
+        </div>`;
+      detailHtml = `
+        <div class="tt-detail-head">
+          <div class="tt-detail-title">${esc(slot.day)}曜 ${esc(slot.period)}${agg.allFree ? ' <span class="dp-today">全員空き</span>' : ''}</div>
+          <span class="num" style="font-size:13px;color:var(--text-sub);">対象 ${agg.total}名中 ${agg.avail}名空き${tt.includeMaybe ? '（調整可を含む）' : ''}</span>
+        </div>
+        <div class="tt-detail-groups">
+          ${groupBlock(TT_ICON_Y, '空き', agg.free)}
+          ${groupBlock(TT_ICON_M, '調整可', agg.maybe)}
+          ${groupBlock(TT_ICON_N, '不可', agg.busy)}
+          ${groupBlock('<span aria-hidden="true">—</span>', '不明（未入力・未登録）', agg.unknown)}
+        </div>`;
+    }
+
+    // 6. 登録状況・最終更新日（<details> 折りたたみ）
+    const regStatus = members.map(m => {
+      const row = Object.prototype.hasOwnProperty.call(data.rows, m) ? data.rows[m] : null;
+      const reg = isRegisteredRow(row, slots);
+      const age = reg ? formatUpdatedAge(row && row.updatedAt) : null;
+      return { name: m, reg, age };
+    });
+    const unregisteredCount = regStatus.filter(x => !x.reg).length;
+    const registeredCount = members.length - unregisteredCount;
+
+    const statusDetailsHtml = `
+      <details class="tt-status-box">
+        <summary>登録状況・最終更新日（登録済 ${registeredCount}/${members.length}名${unregisteredCount > 0 ? `・未登録 ${unregisteredCount}名` : ''}）</summary>
+        <div class="tt-status-list num">
+          ${regStatus.map(x => `
+            <div class="tt-status-row">
+              <span>${esc(x.name)}</span>
+              <span>${x.reg ? `${esc(x.age.text)}${x.age.stale ? ' <span class="tt-badge-stale">古い</span>' : ''}` : '<span style="color:var(--text-sub);">未登録</span>'}</span>
+            </div>`).join('')}
+        </div>
+      </details>`;
+
+    box.innerHTML = `
+      ${myBarHtml}
+      <div class="tt-controls">
+        <div class="tt-filter-row">
+          <div class="chip-row"><span class="key">対象</span>${groupChipsHtml}</div>
+          <label class="check"><input type="checkbox" data-change="tt-include-maybe" data-fk="tt-inc-maybe"${tt.includeMaybe ? ' checked' : ''}>△ 調整可も空きに含める</label>
+        </div>
+        ${memberPickerHtml}
+      </div>
+      ${targetMembers.length === 0
+        ? '<div class="empty-box"><p style="font-weight:600;">対象メンバーがいません</p><p>担当者マスタに一般メンバーが登録されるとここに集計が表示されます。</p></div>'
+        : `
+          ${candsHtml}
+          <div class="tt-grids">${weekdayTableHtml}${weekendTableHtml}</div>
+          <div class="tt-legend">
+            <span><span class="tt-legend-sw" style="background:#FFFFFF;"></span>0人</span>
+            <span><span class="tt-legend-sw" style="background:#F0F5FF;"></span>少なめ</span>
+            <span><span class="tt-legend-sw" style="background:#D7E6FF;"></span>約半分</span>
+            <span><span class="tt-legend-sw" style="background:#A8C7FA;"></span>多め</span>
+            <span><span class="tt-legend-sw" style="background:#1E56C5;border-color:var(--text);"></span>全員空き</span>
+            <span>◯ 空き ／ △ 一部・調整可 ／ × 不可</span>
+          </div>
+          <div id="tt-detail-panel" class="tt-detail" aria-live="polite">${detailHtml}</div>
+          ${statusDetailsHtml}
+          <p class="tt-footnote">通常の週の目安です（試験・行事などは含みません）。更新日は本人が最後に保存した日です。</p>
+        `}`;
+  }
+
+  function own_(obj, key) { return Object.prototype.hasOwnProperty.call(obj, key); }
+
+  function isTimetableDirty() {
+    const tt = state.tt;
+    if (!tt.draft || !tt.baseCells || !tt.data) return false;
+    return computeDiff(tt.baseCells, tt.draft, tt.data.slots || []).count > 0;
+  }
+
+  function hideTtClearBar() {
+    const bar = $('tt-clear-bar');
+    if (bar) bar.classList.add('hidden');
+  }
+
+  function openTimetableModal() {
+    const tt = state.tt;
+    if (!tt.data || tt.data.readOnly || !tt.data.canEdit || !tt.data.me) return;
+    const myRow = own_(tt.data.rows, tt.data.me) ? tt.data.rows[tt.data.me] : null;
+    /** @type {Record<string, TimetableValue>} */
+    const base = {};
+    /** @type {Record<string, TimetableValue>} */
+    const draft = {};
+    (tt.data.slots || []).forEach(s => {
+      const v = (myRow && myRow.cells && myRow.cells[s.key]) || '';
+      base[s.key] = v;
+      draft[s.key] = v;
+    });
+    tt.baseCells = base;
+    tt.draft = draft;
+    tt.brush = 'Y';
+    hideDiscardBar('timetable-modal');
+    hideTtClearBar();
+    $('timetable-modal-title').textContent = `${tt.data.me} さんの空きコマ`;
+    renderTimetableModal();
+    openModal('timetable-modal');
+  }
+
+  function renderTimetableModal() {
+    const tt = state.tt;
+    if (!tt.data || !tt.draft || !tt.baseCells) return;
+    const slots = tt.data.slots || [];
+    const diff = computeDiff(tt.baseCells, tt.draft, slots);
+
+    const brushOpt = (val, label, icon) => `
+      <label class="tt-brush-opt">
+        <input type="radio" name="tt-brush" value="${val}" data-change="tt-brush" data-fk="ttb-${val || 'clear'}"${tt.brush === val ? ' checked' : ''}>
+        ${icon}<span>${label}</span>
+      </label>`;
+
+    const renderEditBtn = slot => {
+      if (!slot) return '';
+      const val = tt.draft[slot.key] || '';
+      const changed = val !== (tt.baseCells[slot.key] || '');
+      const nextLabel = TT_VALUE_LABEL[tt.brush] || '未入力';
+      const aria = `${slot.day}曜 ${slot.period}：現在 ${TT_VALUE_LABEL[val] || '未入力'}。押すと ${nextLabel} に変更`;
+      return `<button type="button" class="tt-ed-cell${val ? ' is-' + val : ''}${changed ? ' is-changed' : ''}" data-action="tt-paint-cell" data-slot="${esc(slot.key)}" data-fk="tte-${esc(slot.key)}" aria-label="${esc(aria)}">${ttIcon(val)}</button>`;
+    };
+
+    const wdSlots = slots.filter(s => s.group === 'weekday');
+    const wdDays = Array.from(new Set(wdSlots.map(s => s.day)));
+    const wdPeriods = Array.from(new Set(wdSlots.map(s => s.period)));
+    const wdMap = {};
+    wdSlots.forEach(s => { wdMap[s.day + '|' + s.period] = s; });
+
+    const wkSlots = slots.filter(s => s.group === 'weekend');
+    const wkDays = Array.from(new Set(wkSlots.map(s => s.day)));
+    const wkPeriods = Array.from(new Set(wkSlots.map(s => s.period)));
+    const wkMap = {};
+    wkSlots.forEach(s => { wkMap[s.day + '|' + s.period] = s; });
+
+    $('timetable-modal-body').innerHTML = `
+      <p class="tt-ed-notice">入力内容は部員全員と顧問・FA（閲覧専用）が見られます。授業名は書かず、空き・調整可・不可だけを選んでください。</p>
+      <fieldset class="tt-brush-bar">
+        <legend>塗る状態を選ぶ</legend>
+        ${brushOpt('Y', '空き', TT_ICON_Y)}
+        ${brushOpt('M', '調整可', TT_ICON_M)}
+        ${brushOpt('N', '不可', TT_ICON_N)}
+        ${brushOpt('', 'クリア', '<span aria-hidden="true">—</span>')}
+      </fieldset>
+      <div class="tt-ed-tools">
+        <button type="button" class="btn btn-outline btn-sm" data-action="tt-fill-busy" data-fk="tt-fill-busy">未入力をすべて「不可」で埋める</button>
+        <button type="button" class="btn btn-ghost btn-danger-text btn-sm" data-action="tt-clear-ask" data-fk="tt-clear-ask">すべてクリア</button>
+      </div>
+      <p class="tt-ed-hint">曜日や時限の見出しを押すと、その列・行をまとめて選択中の状態に塗れます。</p>
+      <div class="tt-grids" style="margin-top:8px;">
+        <div>
+          <div class="tt-grid-caption">平日（月〜金）</div>
+          <table class="tt-table">
+            <thead>
+              <tr>
+                <th scope="col"><span class="sr-only">時限</span></th>
+                ${wdDays.map(d => `<th scope="col"><button type="button" class="tt-ed-hdr-btn" data-action="tt-paint-group" data-kind="day" data-group="weekday" data-val="${esc(d)}" data-fk="ttcol-${esc(d)}" aria-label="${esc(d)}曜をまとめて塗る">${esc(d)}</button></th>`).join('')}
+              </tr>
+            </thead>
+            <tbody>
+              ${wdPeriods.map(p => `<tr>
+                <th scope="row"><button type="button" class="tt-ed-hdr-btn" data-action="tt-paint-group" data-kind="period" data-group="weekday" data-val="${esc(p)}" data-fk="ttrow-${esc(p)}" aria-label="${esc(p)}をまとめて塗る">${esc(p)}</button></th>
+                ${wdDays.map(d => `<td>${renderEditBtn(wdMap[d + '|' + p])}</td>`).join('')}
+              </tr>`).join('')}
+            </tbody>
+          </table>
+        </div>
+        <div>
+          <div class="tt-grid-caption">土日（大枠）</div>
+          <table class="tt-table tt-table-wknd">
+            <thead>
+              <tr>
+                <th scope="col"><span class="sr-only">時間帯</span></th>
+                ${wkDays.map(d => `<th scope="col"><button type="button" class="tt-ed-hdr-btn" data-action="tt-paint-group" data-kind="day" data-group="weekend" data-val="${esc(d)}" data-fk="ttcol-${esc(d)}" aria-label="${esc(d)}曜をまとめて塗る">${esc(d)}</button></th>`).join('')}
+              </tr>
+            </thead>
+            <tbody>
+              ${wkPeriods.map(p => `<tr>
+                <th scope="row"><button type="button" class="tt-ed-hdr-btn" data-action="tt-paint-group" data-kind="period" data-group="weekend" data-val="${esc(p)}" data-fk="ttrow-wk-${esc(p)}" aria-label="土日の${esc(p)}をまとめて塗る">${esc(p)}</button></th>
+                ${wkDays.map(d => `<td>${renderEditBtn(wkMap[d + '|' + p])}</td>`).join('')}
+              </tr>`).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>`;
+
+    $('timetable-modal-foot').innerHTML = `
+      <span class="tt-ed-count num">${diff.count > 0 ? `未保存の変更：${diff.count}マス` : '変更なし'}</span>
+      <button type="button" class="btn btn-outline" data-action="close-modal" data-modal="timetable-modal" data-fk="tt-cancel"${tt.saving ? ' disabled' : ''}>キャンセル</button>
+      <button type="button" id="tt-save-btn" class="btn btn-primary" data-action="tt-save" data-fk="tt-save"${diff.count === 0 || tt.saving ? ' disabled' : ''}>${tt.saving ? '保存しています…' : '保存する'}</button>`;
+  }
+
+  function saveTimetableDraft() {
+    const tt = state.tt;
+    if (tt.saving || !tt.draft || !tt.baseCells || !tt.data) return;
+    const diff = computeDiff(tt.baseCells, tt.draft, tt.data.slots || []);
+    if (diff.count === 0) return;
+
+    hideDiscardBar('timetable-modal');
+    hideTtClearBar();
+    tt.saving = true;
+    ++tt.seq; // 保存開始前に走っていた裏の再取得応答を無効化する
+    renderTimetableModal();
+
+    api('saveTimetable', [{ changes: diff.changes }]).then(/** @param {SaveTimetableResult} res */ res => {
+      tt.saving = false;
+      if (res && res.success) {
+        tt.draft = null;
+        tt.baseCells = null;
+        if (res.data) applyTimetableData(res.data);
+        closeModal('timetable-modal');
+        showToast('空きコマを保存しました');
+      } else {
+        renderTimetableModal();
+        showToast('保存できませんでした: ' + ((res && res.error) || '不明なエラー'), { error: true });
+      }
+    }, err => {
+      tt.saving = false;
+      if (err && err.code === 'forbidden') {
+        tt.draft = null;
+        tt.baseCells = null;
+        closeModal('timetable-modal');
+        handleForbiddenError(err);
+        fetchTimetable({ background: true });
+        return;
+      }
+      renderTimetableModal();
+      showToast('通信エラーのため保存できませんでした（下書きは残っています）: ' + errText(err), { error: true });
+    });
+  }
+
+  function touchTimetable() {
+    const tt = state.tt;
+    if (tt.touching || tt.saving || !tt.data || !tt.data.canEdit) return;
+    tt.touching = true;
+    ++tt.seq;
+    renderTimetable();
+    api('saveTimetable', [{ touchOnly: true }]).then(/** @param {SaveTimetableResult} res */ res => {
+      tt.touching = false;
+      if (res && res.success) {
+        if (res.data) applyTimetableData(res.data);
+        showToast('更新日を最新にしました');
+      } else {
+        renderTimetable();
+        showToast('更新できませんでした: ' + ((res && res.error) || '不明なエラー'), { error: true });
+      }
+    }, err => {
+      tt.touching = false;
+      if (err && err.code === 'forbidden') {
+        handleForbiddenError(err);
+        fetchTimetable({ background: true });
+        return;
+      }
+      renderTimetable();
+      showToast('通信エラー: ' + errText(err), { error: true });
+    });
+  }
+
+  // ==========================================
   // 担当者のタスク一覧（モーダル）
   // ==========================================
   function openMember(name) {
@@ -1243,10 +1761,31 @@ function init() {
     focusModal('task-modal');
   }
 
-  function hideDiscardBar() {
+  // モーダル共通の離脱確認ガード（タスク編集・削除と空きコマ編集で共有）
+  const modalGuards = {
+    'task-modal': {
+      barId: 'task-discard-bar',
+      isActive: () => state.taskMode !== 'view',
+      isDirty: () => isTaskFormDirty(),
+      escapeAction: () => setTaskMode('view')
+    },
+    'timetable-modal': {
+      barId: 'tt-discard-bar',
+      isActive: () => Boolean(state.tt.draft),
+      isDirty: () => isTimetableDirty(),
+      escapeAction: () => closeModal('timetable-modal')
+    }
+  };
+
+  /** @param {string} [modalId] */
+  function hideDiscardBar(modalId) {
     state.discardNext = null;
-    const bar = $('task-discard-bar');
-    if (bar) bar.classList.add('hidden');
+    state.discardModal = '';
+    const ids = modalId && modalGuards[modalId] ? [modalGuards[modalId].barId] : Object.values(modalGuards).map(g => g.barId);
+    ids.forEach(barId => {
+      const bar = $(barId);
+      if (bar) bar.classList.add('hidden');
+    });
   }
   function readTaskFormSnapshot() {
     if (state.taskMode === 'edit' && $('task-edit-form')) {
@@ -1275,17 +1814,23 @@ function init() {
     const cur = readTaskFormSnapshot();
     return cur !== null && cur !== state.taskSnapshot;
   }
-  function requestLeaveTaskForm(onLeave) {
-    if (!isTaskFormDirty()) {
-      hideDiscardBar();
+  function requestLeaveModal(modalId, onLeave) {
+    const guard = modalGuards[modalId];
+    if (!guard || !guard.isDirty()) {
+      hideDiscardBar(modalId);
       onLeave();
       return;
     }
+    if (modalId === 'timetable-modal') hideTtClearBar();
     state.discardNext = onLeave;
-    const bar = $('task-discard-bar');
+    state.discardModal = modalId;
+    const bar = $(guard.barId);
     bar.classList.remove('hidden');
     const stayBtn = bar.querySelector('[data-action="discard-stay"]');
     if (stayBtn) stayBtn.focus({ preventScroll: true });
+  }
+  function requestLeaveTaskForm(onLeave) {
+    requestLeaveModal('task-modal', onLeave);
   }
 
   function renderTaskModal() {
@@ -1787,8 +2332,14 @@ function init() {
     }
     syncInert();
     if (id === 'task-modal') {
-      hideDiscardBar();
+      hideDiscardBar('task-modal');
       state.taskId = ''; state.taskMode = 'view'; state.taskSnapshot = null;
+    }
+    if (id === 'timetable-modal') {
+      hideDiscardBar('timetable-modal');
+      hideTtClearBar();
+      state.tt.draft = null;
+      state.tt.baseCells = null;
     }
     if (id === 'member-modal') state.member = '';
     if (!entry) return;
@@ -1815,6 +2366,11 @@ function init() {
       if (active) btn.setAttribute('aria-current', 'page'); else btn.removeAttribute('aria-current');
     });
     if (state.loaded && dirtyTabs[tab]) renderTab(tab);
+    if (tab === 'timetable') {
+      const tt = state.tt;
+      if (!tt.loaded || tt.stale) fetchTimetable({ background: tt.loaded });
+      else if (Date.now() - tt.fetchedAt > TT_TTL_MS) fetchTimetable({ background: true });
+    }
     window.scrollTo(0, 0);
 
     const ganttId = { annual: 'annual-chart-container', monthly: 'monthly-chart-container' }[tab];
@@ -1830,8 +2386,86 @@ function init() {
   const attr = (el, name) => el.getAttribute(name) || '';
   const ACTIONS = {
     'tab': el => switchTab(attr(el, 'data-tab')),
-    'refresh': () => fetchData(true),
+    'refresh': () => {
+      fetchData(true);
+      if (state.tab === 'timetable') fetchTimetable({ background: state.tt.loaded, userRefresh: true });
+      else if (state.tt.loaded) state.tt.stale = true;
+    },
     'retry': () => fetchData(false),
+    'tt-retry': () => fetchTimetable({ background: false }),
+    'tt-edit': () => openTimetableModal(),
+    'tt-touch': () => touchTimetable(),
+    'tt-group': el => {
+      state.tt.group = attr(el, 'data-group') || 'ALL';
+      keepFocus(renderTimetable);
+    },
+    'tt-pick-member': el => {
+      const m = attr(el, 'data-member');
+      if (!m) return;
+      const list = state.tt.selectedMembers;
+      const idx = list.indexOf(m);
+      if (idx === -1) list.push(m); else list.splice(idx, 1);
+      keepFocus(renderTimetable);
+    },
+    'tt-clear-members': () => {
+      state.tt.selectedMembers = [];
+      keepFocus(renderTimetable);
+    },
+    'tt-slot': el => {
+      const key = attr(el, 'data-slot');
+      state.tt.selectedSlot = key;
+      keepFocus(renderTimetable);
+      if (window.matchMedia && window.matchMedia('(max-width: 767px)').matches) {
+        const panel = $('tt-detail-panel');
+        if (panel && panel.scrollIntoView) panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+    },
+    'tt-paint-cell': el => {
+      const key = attr(el, 'data-slot');
+      if (!state.tt.draft || !key) return;
+      hideTtClearBar();
+      state.tt.draft[key] = state.tt.brush;
+      keepFocus(renderTimetableModal);
+    },
+    'tt-paint-group': el => {
+      if (!state.tt.draft || !state.tt.data) return;
+      const kind = attr(el, 'data-kind');
+      const grp = attr(el, 'data-group');
+      const val = attr(el, 'data-val');
+      hideTtClearBar();
+      (state.tt.data.slots || []).forEach(s => {
+        if (s.group === grp && ((kind === 'day' && s.day === val) || (kind === 'period' && s.period === val))) {
+          state.tt.draft[s.key] = state.tt.brush;
+        }
+      });
+      keepFocus(renderTimetableModal);
+    },
+    'tt-fill-busy': () => {
+      if (!state.tt.draft || !state.tt.data) return;
+      hideTtClearBar();
+      (state.tt.data.slots || []).forEach(s => {
+        if (!state.tt.draft[s.key]) state.tt.draft[s.key] = 'N';
+      });
+      keepFocus(renderTimetableModal);
+    },
+    'tt-clear-ask': () => {
+      hideDiscardBar('timetable-modal');
+      const bar = $('tt-clear-bar');
+      if (bar) {
+        bar.classList.remove('hidden');
+        const btn = bar.querySelector('[data-action="tt-clear-cancel"]');
+        if (btn) btn.focus({ preventScroll: true });
+      }
+    },
+    'tt-clear-cancel': () => { hideTtClearBar(); focusModal('timetable-modal'); },
+    'tt-clear-confirm': () => {
+      hideTtClearBar();
+      if (!state.tt.draft || !state.tt.data) return;
+      (state.tt.data.slots || []).forEach(s => { state.tt.draft[s.key] = ''; });
+      renderTimetableModal();
+      focusModal('timetable-modal');
+    },
+    'tt-save': () => saveTimetableDraft(),
     'task': el => openTask(attr(el, 'data-id')),
     'member': el => openMember(attr(el, 'data-member')),
     'day': el => selectMonthlyDay(Number(attr(el, 'data-day')), true),
@@ -1850,7 +2484,8 @@ function init() {
     'dismiss-who-tip': () => { state.whoTipDismissed = true; store.set(PREF_KEYS.dismissWhoTip, '1'); renderHome(); },
     'close-modal': el => {
       const id = attr(el, 'data-modal');
-      if (id === 'task-modal' && state.taskMode !== 'view') requestLeaveTaskForm(() => closeModal('task-modal'));
+      const guard = modalGuards[id];
+      if (guard && guard.isActive()) requestLeaveModal(id, () => closeModal(id));
       else closeModal(id);
     },
     'task-mode': el => {
@@ -1858,8 +2493,17 @@ function init() {
       if (next === 'view' && state.taskMode !== 'view') requestLeaveTaskForm(() => setTaskMode('view'));
       else setTaskMode(next);
     },
-    'discard-stay': () => { hideDiscardBar(); focusModal('task-modal'); },
-    'discard-confirm': () => { const fn = state.discardNext; hideDiscardBar(); if (fn) fn(); },
+    'discard-stay': el => {
+      const id = attr(el, 'data-modal') || state.discardModal || topModalId();
+      hideDiscardBar(id);
+      if (id) focusModal(id);
+    },
+    'discard-confirm': el => {
+      const id = attr(el, 'data-modal') || state.discardModal;
+      const fn = state.discardNext;
+      hideDiscardBar(id);
+      if (fn) fn();
+    },
     'edit-member-all': () => setAllEditMembers(true),
     'edit-member-clear': () => setAllEditMembers(false),
     'delete-cancel': () => cancelDeleteRequest(),
@@ -1879,7 +2523,8 @@ function init() {
 
     // モーダルの外側（暗い部分）を押したら閉じる。入力途中のフォームは誤って閉じない。
     if (target.classList.contains('modal')) {
-      if (pressedOnBackdrop && !(target.id === 'task-modal' && state.taskMode !== 'view')) closeModal(target.id);
+      const guard = modalGuards[target.id];
+      if (pressedOnBackdrop && !(guard && guard.isActive())) closeModal(target.id);
       return;
     }
 
@@ -1929,6 +2574,15 @@ function init() {
       });
     } else if (kind === 'edit-member') {
       updateEditMemberSummary();
+    } else if (kind === 'tt-include-maybe') {
+      state.tt.includeMaybe = !!el.checked;
+      keepFocus(renderTimetable);
+    } else if (kind === 'tt-brush') {
+      const v = el.value;
+      if (v === 'Y' || v === 'M' || v === 'N' || v === '') {
+        state.tt.brush = v;
+        keepFocus(renderTimetableModal);
+      }
     }
   });
 
@@ -1961,12 +2615,18 @@ function init() {
       if (e.isComposing) return; // 日本語IMEの変換キャンセルでモーダルを閉じない
       if (top) {
         e.preventDefault();
-        if (top === 'task-modal' && state.taskMode !== 'view') {
-          if (!$('task-discard-bar').classList.contains('hidden')) {
-            hideDiscardBar();
-            focusModal('task-modal');
+        if (top === 'timetable-modal' && $('tt-clear-bar') && !$('tt-clear-bar').classList.contains('hidden')) {
+          hideTtClearBar();
+          focusModal('timetable-modal');
+          return;
+        }
+        const guard = modalGuards[top];
+        if (guard && guard.isActive()) {
+          if (!$(guard.barId).classList.contains('hidden')) {
+            hideDiscardBar(top);
+            focusModal(top);
           } else {
-            requestLeaveTaskForm(() => setTaskMode('view'));
+            requestLeaveModal(top, guard.escapeAction);
           }
         } else {
           closeModal(top);

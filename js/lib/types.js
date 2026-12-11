@@ -114,4 +114,48 @@
  * @property {string} [error]
  */
 
+/** @typedef {'' | 'Y' | 'M' | 'N'} TimetableValue */
+
+/**
+ * @typedef {Object} TimetableSlot
+ * @property {string} key
+ * @property {'weekday' | 'weekend'} group
+ * @property {string} day
+ * @property {string} period
+ * @property {string} label
+ * @property {string} header
+ */
+
+/**
+ * @typedef {Object} TimetableRow
+ * @property {string} updatedAt
+ * @property {Record<string, TimetableValue>} cells
+ */
+
+/**
+ * @typedef {Object} TimetableData
+ * @property {TimetableSlot[]} slots
+ * @property {string[]} members
+ * @property {Record<string, string[]>} groups
+ * @property {Record<string, TimetableRow>} rows
+ * @property {string} me
+ * @property {boolean} readOnly
+ * @property {boolean} canEdit
+ * @property {string} editDisabledReason
+ */
+
+/**
+ * @typedef {Object} GetTimetableResult
+ * @property {boolean} success
+ * @property {TimetableData} [data]
+ * @property {string} [error]
+ */
+
+/**
+ * @typedef {Object} SaveTimetableResult
+ * @property {boolean} success
+ * @property {TimetableData} [data]
+ * @property {string} [error]
+ */
+
 export {};
